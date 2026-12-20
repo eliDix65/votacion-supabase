@@ -260,7 +260,7 @@
           errorBox +
           '<button class="btn primary block" type="submit">Entrar</button>' +
         '</form>' +
-        '<p class="small muted center mt-12 mb-0">El registro de usuarios está desactivado: solo el administrador puede entrar.</p>' +
+        '<p class="small muted center mt-12 mb-0">Solo el administrador puede entrar. El registro de nuevos usuarios debe estar desactivado en Supabase.</p>' +
       '</section>' +
       '<p class="small muted center"><a href="index.html">Ir a la pantalla de voto</a></p>';
 
