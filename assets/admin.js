@@ -1,0 +1,1099 @@
+// FRENTE DE ADMINISTRACIÓN · admin.html
+// Requiere sesión de Supabase Auth. El registro de usuarios debe estar desactivado.
+'use strict';
+
+(function () {
+  const app = document.getElementById('app');
+  const toastEl = document.getElementById('toast');
+
+  const CONFIG_OK =
+    typeof SUPABASE_CONFIGURADO !== 'undefined' && SUPABASE_CONFIGURADO === true;
+  const SDK_OK = typeof supabase !== 'undefined';
+
+  let sb = null;
+  let setupError = '';
+
+  if (!CONFIG_OK) {
+    setupError = 'config';
+  } else if (!SDK_OK) {
+    setupError = 'sdk';
+  } else {
+    try {
+      const url = String(SUPABASE_URL || '').trim().replace(/\/+$/, '');
+      const key = String(SUPABASE_ANON_KEY || '').trim();
+      sb = supabase.createClient(url, key);
+    } catch (error) {
+      console.error(error);
+      setupError = 'config';
+    }
+  }
+
+  const ST = { draft: 'Borrador', open: 'Abierta', closed: 'Cerrada' };
+  const MAX_FILE = 3 * 1024 * 1024;
+  const MIME_EXT = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' };
+
+  const state = {
+    session: null,
+    email: '',
+    electionId: null,
+    electionTitle: '',
+    tab: 'papeleta', // papeleta | codigos | resultados
+    codes: [],
+    renderId: 0,
+  };
+
+  let toastTimer = null;
+
+  // ------------------------------------------------------------------
+  // Utilidades
+  // ------------------------------------------------------------------
+  function esc(value) {
+    return String(value ?? '').replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+
+  async function q(promise) {
+    const result = await promise;
+    if (result.error) throw result.error;
+    return result.data;
+  }
+
+  function photoUrl(path) {
+    if (!path || !sb) return '';
+    return sb.storage.from('fotos').getPublicUrl(path).data.publicUrl;
+  }
+
+  function uid() {
+    if (window.crypto && typeof window.crypto.randomUUID === 'function') {
+      return window.crypto.randomUUID();
+    }
+    const bytes = new Uint8Array(16);
+    window.crypto.getRandomValues(bytes);
+    return Array.from(bytes, function (b) { return b.toString(16).padStart(2, '0'); }).join('');
+  }
+
+  function formatDate(value) {
+    if (!value) return '';
+    try {
+      return new Date(value).toLocaleString('es', { dateStyle: 'medium', timeStyle: 'short' });
+    } catch (_) {
+      return '';
+    }
+  }
+
+  function slugify(text) {
+    return String(text || 'votacion')
+      .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase().replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '').slice(0, 60) || 'votacion';
+  }
+
+  function showToast(message, type) {
+    if (!toastEl) return;
+    toastEl.textContent = message;
+    toastEl.className = 'toast show' + (type ? ' ' + type : '');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () {
+      toastEl.className = 'toast';
+    }, 3600);
+  }
+
+  function errorMessage(error) {
+    let message = '';
+    if (error && typeof error === 'object') {
+      message = error.message || error.error_description || error.details || '';
+    } else {
+      message = String(error || '');
+    }
+    message = String(message).trim();
+    if (!message) message = 'Ocurrió un error inesperado.';
+    if (/failed to fetch|networkerror|network request failed|load failed|fetch/i.test(message)) {
+      return 'No se pudo conectar. Revisa tu internet e intenta de nuevo.';
+    }
+    return message;
+  }
+
+  function authMessage(error) {
+    const message = String((error && error.message) || error || '');
+    if (/invalid login credentials/i.test(message)) return 'Correo o contraseña incorrectos.';
+    if (/email not confirmed/i.test(message)) return 'Debes confirmar tu correo antes de entrar.';
+    if (/too many requests|rate limit/i.test(message)) return 'Demasiados intentos. Espera un momento.';
+    if (/failed to fetch|network/i.test(message)) return 'No se pudo conectar. Revisa tu internet.';
+    return message || 'No se pudo iniciar sesión.';
+  }
+
+  function loadingHtml(message) {
+    return '<div class="loading"><span class="spinner" aria-hidden="true"></span> ' + esc(message) + '</div>';
+  }
+
+  async function copyText(text) {
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch (_) { /* continúa con el método clásico */ }
+
+    const area = document.createElement('textarea');
+    area.value = text;
+    area.setAttribute('readonly', '');
+    area.style.position = 'fixed';
+    area.style.opacity = '0';
+    document.body.appendChild(area);
+    area.select();
+    let ok = false;
+    try { ok = document.execCommand('copy'); } catch (_) { /* sin soporte */ }
+    area.remove();
+    return ok;
+  }
+
+  function downloadText(filename, text, mime) {
+    const blob = new Blob([text], { type: (mime || 'text/plain') + ';charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(function () { URL.revokeObjectURL(url); }, 1200);
+  }
+
+  async function removePhotos(paths) {
+    const list = (paths || []).filter(Boolean);
+    if (!list.length || !sb) return;
+    try {
+      const result = await sb.storage.from('fotos').remove(list);
+      if (result.error) console.warn('No se pudieron borrar algunas fotos:', result.error.message);
+    } catch (error) {
+      console.warn(error);
+    }
+  }
+
+  async function countCodes(electionId, used) {
+    let query = sb.from('codes')
+      .select('code', { count: 'exact', head: true })
+      .eq('election_id', electionId);
+    if (used) query = query.not('used_at', 'is', null);
+    const result = await query;
+    if (result.error) throw result.error;
+    return result.count || 0;
+  }
+
+  async function fetchUnusedCodes(electionId) {
+    const all = [];
+    const pageSize = 1000;
+    // Tope de seguridad: 50 000 códigos sin usar por elección.
+    for (let from = 0; from < 50000; from += pageSize) {
+      const result = await sb.from('codes')
+        .select('code')
+        .eq('election_id', electionId)
+        .is('used_at', null)
+        .order('code')
+        .range(from, from + pageSize - 1);
+      if (result.error) throw result.error;
+      const page = result.data || [];
+      all.push.apply(all, page.map(function (row) { return row.code; }));
+      if (page.length < pageSize) break;
+    }
+    return all;
+  }
+
+  // ------------------------------------------------------------------
+  // Pantallas base
+  // ------------------------------------------------------------------
+  function renderSetupError(kind) {
+    state.renderId += 1;
+    const isSdk = kind === 'sdk';
+    app.innerHTML =
+      '<section class="card hero">' +
+        '<div class="hero-icon" aria-hidden="true">' + (isSdk ? '📡' : '🛠️') + '</div>' +
+        '<h1>' + (isSdk ? 'No se pudo cargar Supabase' : 'Falta configurar Supabase') + '</h1>' +
+        '<p>' + (isSdk
+          ? 'Revisa tu conexión a internet y recarga la página. El SDK se carga desde un CDN.'
+          : 'Abre <b>assets/config.js</b> y pega la URL y la anon key de tu proyecto de Supabase. Luego recarga esta página.') +
+        '</p>' +
+      '</section>';
+  }
+
+  function renderError(error) {
+    const message = errorMessage(error);
+    if (/jwt|token.*expired|invalid.*token|unauthorized/i.test(message)) {
+      state.session = null;
+      state.electionId = null;
+      renderLogin('Tu sesión expiró. Vuelve a iniciar sesión.');
+      return;
+    }
+    app.innerHTML =
+      '<section class="card hero">' +
+        '<div class="hero-icon" aria-hidden="true">⚠️</div>' +
+        '<h1>No se pudo cargar</h1>' +
+        '<p>' + esc(message) + '</p>' +
+        '<button class="btn primary" type="button" data-action="retry">Reintentar</button>' +
+      '</section>';
+  }
+
+  function renderLogin(message) {
+    state.renderId += 1;
+    state.session = null;
+    state.electionId = null;
+    document.title = 'Entrar · Administración';
+    const errorBox = message
+      ? '<p id="login-error" class="alert error" role="alert">' + esc(message) + '</p>'
+      : '<p id="login-error" class="alert error hidden" role="alert"></p>';
+
+    app.innerHTML =
+      '<section class="card login-card">' +
+        '<div class="hero-icon" aria-hidden="true">🔐</div>' +
+        '<h1>Administración</h1>' +
+        '<p class="muted">Entra con el correo y la contraseña del administrador.</p>' +
+        '<form data-form="login" class="form-stack" novalidate>' +
+          '<label class="field" for="login-email">' +
+            '<span class="field-label">Correo</span>' +
+            '<input id="login-email" type="email" name="email" autocomplete="username" required>' +
+          '</label>' +
+          '<label class="field" for="login-password">' +
+            '<span class="field-label">Contraseña</span>' +
+            '<input id="login-password" type="password" name="password" autocomplete="current-password" required>' +
+          '</label>' +
+          errorBox +
+          '<button class="btn primary block" type="submit">Entrar</button>' +
+        '</form>' +
+        '<p class="small muted center mt-12 mb-0">El registro de usuarios está desactivado: solo el administrador puede entrar.</p>' +
+      '</section>' +
+      '<p class="small muted center"><a href="index.html">Ir a la pantalla de voto</a></p>';
+
+    const email = document.getElementById('login-email');
+    if (email) email.focus();
+  }
+
+  function setLoginError(message) {
+    const box = document.getElementById('login-error');
+    if (!box) return;
+    box.textContent = message;
+    box.classList.remove('hidden');
+    const email = document.getElementById('login-email');
+    if (email) email.focus();
+  }
+
+  // ------------------------------------------------------------------
+  // Lista de elecciones
+  // ------------------------------------------------------------------
+  async function renderHome() {
+    const token = ++state.renderId;
+    document.title = 'Elecciones · Administración';
+    app.innerHTML = loadingHtml('Cargando elecciones…');
+
+    try {
+      const elections = await q(
+        sb.from('elections').select('*').order('created_at', { ascending: false })
+      );
+      if (token !== state.renderId) return;
+
+      const cards = elections.length
+        ? elections.map(function (election) {
+            return '<a class="card election-link" href="#" data-action="open-election" data-id="' + esc(election.id) + '">' +
+              '<span class="grow">' +
+                '<span class="title">' + esc(election.title) + '</span>' +
+                '<span class="meta">Creada el ' + esc(formatDate(election.created_at)) + '</span>' +
+              '</span>' +
+              '<span class="badge ' + esc(election.status) + '">' + esc(ST[election.status] || election.status) + '</span>' +
+            '</a>';
+          }).join('')
+        : '<div class="card empty">Todavía no hay elecciones. Crea la primera abajo.</div>';
+
+      app.innerHTML =
+        '<div class="page-head">' +
+          '<div>' +
+            '<h1>Elecciones</h1>' +
+            '<p class="sub">' + esc(state.email || 'Administrador') + '</p>' +
+          '</div>' +
+          '<div class="row tight">' +
+            '<a class="btn small ghost" href="index.html" target="_blank" rel="noopener">Ver papeleta ↗</a>' +
+            '<button class="btn small ghost" type="button" data-action="logout">Salir</button>' +
+          '</div>' +
+        '</div>' +
+        '<section class="card">' +
+          '<h2>Nueva elección</h2>' +
+          '<form data-form="create-election" class="row">' +
+            '<input name="title" class="grow" placeholder="Ej: Elección de personero 2026" maxlength="120" required>' +
+            '<button class="btn primary" type="submit">Crear</button>' +
+          '</form>' +
+        '</section>' +
+        '<h2 class="section-title">Tus elecciones</h2>' +
+        cards;
+    } catch (error) {
+      if (token !== state.renderId) return;
+      renderError(error);
+    }
+  }
+
+  // ------------------------------------------------------------------
+  // Panel de una elección
+  // ------------------------------------------------------------------
+  async function renderManage() {
+    if (!state.electionId) return renderHome();
+
+    const id = state.electionId;
+    const token = ++state.renderId;
+    document.title = 'Elección · Administración';
+    app.innerHTML = loadingHtml('Cargando elección…');
+
+    try {
+      const results = await Promise.all([
+        q(sb.from('elections').select('*').eq('id', id).single()),
+        q(sb.from('positions').select('*').eq('election_id', id).order('created_at')),
+        countCodes(id, false),
+        countCodes(id, true),
+      ]);
+
+      const election = results[0];
+      const positions = results[1];
+      const totalCodes = results[2];
+      const usedCodes = results[3];
+      const positionIds = positions.map(function (position) { return position.id; });
+
+      const extra = await Promise.all([
+        positionIds.length
+          ? q(sb.from('candidates').select('*').in('position_id', positionIds).order('created_at'))
+          : [],
+        state.tab === 'resultados'
+          ? q(sb.rpc('results', { p_election: id }))
+          : [],
+        state.tab === 'codigos'
+          ? fetchUnusedCodes(id)
+          : [],
+      ]);
+
+      const candidates = extra[0];
+      const voteResults = extra[1];
+      const freeCodes = extra[2];
+
+      if (token !== state.renderId) return;
+
+      state.electionTitle = election.title;
+      state.codes = freeCodes;
+      document.title = election.title + ' · Administración';
+
+      let content = '';
+      if (state.tab === 'codigos') {
+        content = codesTab(totalCodes, usedCodes, freeCodes);
+      } else if (state.tab === 'resultados') {
+        content = resultsTab(positions, candidates, voteResults, totalCodes, usedCodes);
+      } else {
+        content = papeletaTab(positions, candidates);
+      }
+
+      app.innerHTML =
+        '<div class="page-head">' +
+          '<div>' +
+            '<button class="btn linklike" type="button" data-action="back-home">← Elecciones</button>' +
+            '<h1>' + esc(election.title) + '</h1>' +
+            '<p class="sub">' + esc(ST[election.status] || election.status) + ' · ' +
+              positions.length + ' cargo(s) · ' + candidates.length + ' candidato(s)</p>' +
+          '</div>' +
+          '<div class="row tight">' +
+            '<a class="btn small ghost" href="index.html" target="_blank" rel="noopener">Ver papeleta ↗</a>' +
+            '<button class="btn small ghost" type="button" data-action="logout">Salir</button>' +
+          '</div>' +
+        '</div>' +
+        (election.status === 'open'
+          ? '<div class="alert warn">La votación está abierta. Los cambios en la papeleta se ven al instante: evita editarla mientras la gente vota.</div>'
+          : '') +
+        '<section class="card">' +
+          '<h2>Datos de la elección</h2>' +
+          '<form data-form="rename-election" class="row">' +
+            '<input name="title" class="grow" value="' + esc(election.title) + '" maxlength="120" required>' +
+            '<button class="btn" type="submit">Guardar título</button>' +
+          '</form>' +
+          '<div class="row mt-12">' + statusButtons(election.status) + '</div>' +
+        '</section>' +
+        '<div class="stat-grid">' +
+          '<div class="stat"><span class="n">' + positions.length + '</span><span class="l">Cargos</span></div>' +
+          '<div class="stat"><span class="n">' + candidates.length + '</span><span class="l">Candidatos</span></div>' +
+          '<div class="stat"><span class="n">' + totalCodes + '</span><span class="l">Códigos</span></div>' +
+          '<div class="stat"><span class="n">' + usedCodes + '</span><span class="l">Votos emitidos</span></div>' +
+        '</div>' +
+        '<div class="tabs" role="tablist">' +
+          tabButton('papeleta', 'Papeleta') +
+          tabButton('codigos', 'Códigos') +
+          tabButton('resultados', 'Resultados') +
+        '</div>' +
+        content +
+        (state.tab === 'papeleta' ? dangerZone() : '');
+    } catch (error) {
+      if (token !== state.renderId) return;
+      if (error && error.code === 'PGRST116') {
+        state.electionId = null;
+        showToast('La elección ya no existe.', 'error');
+        return renderHome();
+      }
+      renderError(error);
+    }
+  }
+
+  function statusButtons(current) {
+    const buttons = [];
+    if (current !== 'open') {
+      buttons.push('<button class="btn primary" type="button" data-action="set-status" data-status="open">' +
+        (current === 'closed' ? 'Reabrir votación' : 'Abrir votación') + '</button>');
+    }
+    if (current === 'open') {
+      buttons.push('<button class="btn danger" type="button" data-action="set-status" data-status="closed">Cerrar votación</button>');
+    }
+    if (current !== 'draft') {
+      buttons.push('<button class="btn ghost" type="button" data-action="set-status" data-status="draft">Volver a borrador</button>');
+    }
+    return buttons.join('');
+  }
+
+  function tabButton(key, label) {
+    const active = state.tab === key;
+    return '<button class="tab' + (active ? ' active' : '') + '" type="button" role="tab" ' +
+      'aria-selected="' + active + '" data-action="tab" data-tab="' + key + '">' + label + '</button>';
+  }
+
+  function papeletaTab(positions, candidates) {
+    const blocks = positions.length
+      ? positions.map(function (position) {
+          const list = candidates.filter(function (candidate) {
+            return candidate.position_id === position.id;
+          });
+          return positionAdmin(position, list);
+        }).join('')
+      : '<div class="card empty">Agrega el primer cargo de la papeleta.</div>';
+
+    return '<h2 class="section-title">Cargos y candidatos</h2>' +
+      blocks +
+      '<section class="card">' +
+        '<h2>Agregar cargo</h2>' +
+        '<form data-form="add-position" class="row">' +
+          '<input name="name" class="grow" placeholder="Ej: Personero, Contralor…" maxlength="120" required>' +
+          '<button class="btn primary" type="submit">+ Cargo</button>' +
+        '</form>' +
+      '</section>';
+  }
+
+  function positionAdmin(position, candidates) {
+    const list = candidates.length
+      ? candidates.map(candidateAdmin).join('')
+      : '<p class="small muted">Sin candidatos todavía.</p>';
+
+    return '<section class="card admin-pos">' +
+      '<div class="admin-pos-head">' +
+        '<h3>' + esc(position.name) + '</h3>' +
+        '<button class="btn small danger" type="button" data-action="delete-position" ' +
+          'data-id="' + esc(position.id) + '" data-name="' + esc(position.name) + '">Borrar</button>' +
+      '</div>' +
+      '<div class="admin-pos-body">' +
+        '<form data-form="rename-position" class="row">' +
+          '<input type="hidden" name="id" value="' + esc(position.id) + '">' +
+          '<input name="name" class="grow" value="' + esc(position.name) + '" maxlength="120" required>' +
+          '<button class="btn small" type="submit">Renombrar</button>' +
+        '</form>' +
+        list +
+        '<form data-form="add-candidate" class="form-stack mt-12">' +
+          '<input type="hidden" name="position_id" value="' + esc(position.id) + '">' +
+          '<input name="name" placeholder="Nombre del candidato" maxlength="120" required>' +
+          '<div class="file-row">' +
+            '<input type="file" name="photo" accept="image/jpeg,image/png,image/webp" aria-label="Foto del candidato">' +
+            '<span class="small muted">JPG, PNG o WebP · máx. 3 MB</span>' +
+          '</div>' +
+          '<button class="btn primary block" type="submit">+ Agregar candidato</button>' +
+        '</form>' +
+      '</div>' +
+    '</section>';
+  }
+
+  function candidateAdmin(candidate) {
+    const thumb = candidate.photo_path
+      ? '<img class="thumb" src="' + esc(photoUrl(candidate.photo_path)) + '" alt="" loading="lazy">'
+      : '<span class="thumb" aria-hidden="true">👤</span>';
+
+    return '<div class="candidate-row">' +
+      thumb +
+      '<form data-form="rename-candidate" class="row tight grow">' +
+        '<input type="hidden" name="id" value="' + esc(candidate.id) + '">' +
+        '<input name="name" class="grow" value="' + esc(candidate.name) + '" maxlength="120" ' +
+          'aria-label="Nombre del candidato" required>' +
+        '<button class="btn small" type="submit">Guardar</button>' +
+      '</form>' +
+      '<button class="btn small danger" type="button" data-action="delete-candidate" ' +
+        'data-id="' + esc(candidate.id) + '" data-name="' + esc(candidate.name) + '" ' +
+        'data-photo="' + esc(candidate.photo_path || '') + '" aria-label="Borrar candidato">✕</button>' +
+    '</div>';
+  }
+
+  function dangerZone() {
+    return '<section class="danger-zone">' +
+      '<h2>Zona peligrosa</h2>' +
+      '<p>Borrar la elección elimina sus cargos, candidatos, códigos y votos. No se puede deshacer.</p>' +
+      '<button class="btn danger" type="button" data-action="delete-election">Borrar esta elección</button>' +
+    '</section>';
+  }
+
+  // ------------------------------------------------------------------
+  // Pestaña: códigos
+  // ------------------------------------------------------------------
+  function codesTab(total, used, free) {
+    const freeCount = Math.max(0, total - used);
+    const pct = total ? Math.round((used / total) * 100) : 0;
+
+    const list = free.length
+      ? '<div class="code-toolbar">' +
+          '<button class="btn small" type="button" data-action="copy-all-codes">Copiar todos</button>' +
+          '<button class="btn small" type="button" data-action="download-codes">Descargar CSV</button>' +
+        '</div>' +
+        '<details class="panel"' + (free.length <= 80 ? ' open' : '') + '>' +
+          '<summary>Ver códigos sin usar (' + free.length + ')</summary>' +
+          '<div class="code-chips">' + free.map(codeChip).join('') + '</div>' +
+        '</details>' +
+        (free.length < freeCount
+          ? '<p class="small muted mt-12 mb-0">Mostrando ' + free.length + ' de ' + freeCount + ' códigos sin usar.</p>'
+          : '')
+      : '<p class="small muted">No hay códigos sin usar.</p>';
+
+    return '<h2 class="section-title">Códigos de votantes</h2>' +
+      '<div class="stat-grid">' +
+        '<div class="stat"><span class="n">' + total + '</span><span class="l">Generados</span></div>' +
+        '<div class="stat"><span class="n">' + used + '</span><span class="l">Usados</span></div>' +
+        '<div class="stat"><span class="n">' + freeCount + '</span><span class="l">Sin usar</span></div>' +
+        '<div class="stat"><span class="n">' + pct + '%</span><span class="l">Participación</span></div>' +
+      '</div>' +
+      '<section class="card">' +
+        '<h2>Generar códigos</h2>' +
+        '<p class="small muted">Cada código permite un voto. Se generan en el servidor, son únicos y no usan letras ambiguas (O, I, 0, 1).</p>' +
+        '<form data-form="generate-codes" class="row">' +
+          '<input type="number" name="n" value="30" min="1" max="500" class="grow" required>' +
+          '<button class="btn primary" type="submit">Generar</button>' +
+        '</form>' +
+      '</section>' +
+      '<section class="card">' +
+        '<h2>Códigos sin usar (' + freeCount + ')</h2>' +
+        list +
+      '</section>';
+  }
+
+  function codeChip(code) {
+    return '<span class="code-chip">' + esc(code) +
+      '<button type="button" data-action="copy-code" data-code="' + esc(code) + '" ' +
+        'aria-label="Copiar código ' + esc(code) + '">⧉</button>' +
+    '</span>';
+  }
+
+  // ------------------------------------------------------------------
+  // Pestaña: resultados
+  // ------------------------------------------------------------------
+  function resultsTab(positions, candidates, voteResults, totalCodes, usedCodes) {
+    const pct = totalCodes ? Math.round((usedCodes / totalCodes) * 100) : 0;
+
+    const participation =
+      '<section class="card">' +
+        '<h2>Participación</h2>' +
+        '<div class="result-row">' +
+          '<div class="top">' +
+            '<span class="label">Códigos usados</span>' +
+            '<span class="value"><b>' + usedCodes + '</b> de ' + totalCodes + ' · ' + pct + '%</span>' +
+          '</div>' +
+          '<div class="bar"><i style="width:' + pct + '%"></i></div>' +
+        '</div>' +
+        '<p class="small muted mb-0">' + Math.max(0, totalCodes - usedCodes) + ' código(s) sin usar.</p>' +
+      '</section>';
+
+    const blocks = positions.length
+      ? positions.map(function (position) {
+          return resultBlock(position, candidates, voteResults);
+        }).join('')
+      : '<div class="card empty">La elección todavía no tiene cargos.</div>';
+
+    return '<div class="section-title">' +
+        '<h2>Resultados por cargo</h2>' +
+        '<button class="btn small" type="button" data-action="tab" data-tab="resultados">Actualizar</button>' +
+      '</div>' +
+      participation +
+      blocks;
+  }
+
+  function resultBlock(position, candidates, voteResults) {
+    const rows = candidates
+      .filter(function (candidate) { return candidate.position_id === position.id; })
+      .map(function (candidate) {
+        return { id: candidate.id, name: candidate.name, n: countFor(voteResults, position.id, candidate.id) };
+      });
+
+    rows.push({ id: null, name: 'Voto en blanco', n: countFor(voteResults, position.id, null) });
+
+    const total = rows.reduce(function (sum, row) { return sum + row.n; }, 0);
+    const max = Math.max.apply(null, rows.map(function (row) { return row.n; }));
+    const winners = rows.filter(function (row) { return row.n === max && row.n > 0; });
+
+    const bars = total === 0
+      ? '<p class="small muted">Aún no hay votos en este cargo.</p>'
+      : rows.map(function (row) {
+          const percent = (row.n / total) * 100;
+          const isBlank = row.id === null;
+          const isWinner = !isBlank && row.n === max && winners.length === 1;
+
+          return '<div class="result-row">' +
+            '<div class="top">' +
+              '<span class="label">' + esc(row.name) + '</span>' +
+              '<span class="value"><b>' + row.n + '</b> · ' + percent.toFixed(1) + '%</span>' +
+            '</div>' +
+            '<div class="bar' + (isBlank ? ' blank' : '') + (isWinner ? ' winner' : '') + '">' +
+              '<i style="width:' + percent + '%"></i>' +
+            '</div>' +
+          '</div>';
+        }).join('');
+
+    return '<section class="card">' +
+      '<h2>' + esc(position.name) + '</h2>' +
+      bars +
+      '<div class="result-total"><span>Total de votos en este cargo</span><b>' + total + '</b></div>' +
+    '</section>';
+  }
+
+  function countFor(results, positionId, candidateId) {
+    const list = Array.isArray(results) ? results : [];
+    const row = list.find(function (item) {
+      return item.position_id === positionId && (item.candidate_id || null) === candidateId;
+    });
+    return row ? Number(row.n) || 0 : 0;
+  }
+
+  // ------------------------------------------------------------------
+  // Acciones de formularios
+  // ------------------------------------------------------------------
+  function cleanText(value, label) {
+    const text = String(value || '').trim();
+    if (!text) throw new Error('Escribe ' + label + '.');
+    if (text.length > 120) throw new Error('El texto no puede superar 120 caracteres.');
+    return text;
+  }
+
+  async function handleForm(action, data, form) {
+    if (action === 'login') return handleLogin(data, form);
+    if (!state.session) throw new Error('Tu sesión expiró. Vuelve a iniciar sesión.');
+
+    switch (action) {
+      case 'create-election': return createElection(data);
+      case 'rename-election': return renameElection(data);
+      case 'add-position': return addPosition(data);
+      case 'rename-position': return renamePosition(data);
+      case 'add-candidate': return addCandidate(data);
+      case 'rename-candidate': return renameCandidate(data);
+      case 'generate-codes': return generateCodes(data);
+      default: throw new Error('Acción no reconocida.');
+    }
+  }
+
+  async function handleLogin(data) {
+    const email = String(data.email || '').trim();
+    const password = String(data.password || '');
+
+    if (!email || !password) {
+      setLoginError('Escribe tu correo y contraseña.');
+      return;
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      setLoginError('Escribe un correo válido.');
+      return;
+    }
+
+    const result = await sb.auth.signInWithPassword({ email: email, password: password });
+    if (result.error) {
+      setLoginError(authMessage(result.error));
+      return;
+    }
+
+    state.session = result.data.session;
+    state.email = (result.data.user && result.data.user.email) || email;
+    state.electionId = null;
+    state.tab = 'papeleta';
+    showToast('Sesión iniciada', 'success');
+    await renderHome();
+  }
+
+  async function createElection(data) {
+    const title = cleanText(data.title, 'un título');
+    const created = await q(
+      sb.from('elections').insert({ title: title }).select('id').single()
+    );
+    state.electionId = created.id;
+    state.tab = 'papeleta';
+    showToast('Elección creada', 'success');
+    await renderManage();
+  }
+
+  async function renameElection(data) {
+    const title = cleanText(data.title, 'un título');
+    await q(sb.from('elections').update({ title: title }).eq('id', state.electionId));
+    showToast('Título actualizado', 'success');
+    await renderManage();
+  }
+
+  async function addPosition(data) {
+    const name = cleanText(data.name, 'un nombre');
+    await q(sb.from('positions').insert({ election_id: state.electionId, name: name }));
+    showToast('Cargo agregado', 'success');
+    await renderManage();
+  }
+
+  async function renamePosition(data) {
+    const id = String(data.id || '');
+    const name = cleanText(data.name, 'un nombre');
+    if (!id) throw new Error('Cargo no válido.');
+    await q(
+      sb.from('positions').update({ name: name })
+        .eq('id', id).eq('election_id', state.electionId)
+    );
+    showToast('Cargo renombrado', 'success');
+    await renderManage();
+  }
+
+  async function addCandidate(data) {
+    const name = cleanText(data.name, 'un nombre');
+    const positionId = String(data.position_id || '');
+    if (!positionId) throw new Error('Cargo no válido.');
+
+    const position = await q(
+      sb.from('positions').select('id')
+        .eq('id', positionId).eq('election_id', state.electionId).maybeSingle()
+    );
+    if (!position) throw new Error('El cargo no pertenece a esta elección.');
+
+    const file = data.photo;
+    let photoPath = null;
+
+    if (file && typeof file === 'object' && file.size > 0) {
+      const ext = MIME_EXT[file.type];
+      if (!ext) throw new Error('La foto debe ser JPG, PNG o WebP.');
+      if (file.size > MAX_FILE) throw new Error('La foto no puede superar 3 MB.');
+
+      photoPath = state.electionId + '/' + uid() + '.' + ext;
+      const upload = await sb.storage.from('fotos').upload(photoPath, file, {
+        cacheControl: '3600',
+        upsert: false,
+        contentType: file.type,
+      });
+      if (upload.error) throw upload.error;
+    }
+
+    try {
+      await q(sb.from('candidates').insert({
+        position_id: positionId,
+        name: name,
+        photo_path: photoPath,
+      }));
+    } catch (error) {
+      if (photoPath) await removePhotos([photoPath]);
+      throw error;
+    }
+
+    showToast('Candidato agregado', 'success');
+    await renderManage();
+  }
+
+  async function renameCandidate(data) {
+    const id = String(data.id || '');
+    const name = cleanText(data.name, 'un nombre');
+    if (!id) throw new Error('Candidato no válido.');
+    await q(sb.from('candidates').update({ name: name }).eq('id', id));
+    showToast('Nombre actualizado', 'success');
+    await renderManage();
+  }
+
+  async function generateCodes(data) {
+    const n = Math.floor(Number(data.n));
+    if (!Number.isFinite(n) || n < 1 || n > 500) {
+      throw new Error('Elige un número entre 1 y 500.');
+    }
+
+    const codes = await q(sb.rpc('admin_generate_codes', {
+      p_election: state.electionId,
+      p_n: n,
+    }));
+
+    state.tab = 'codigos';
+    showToast((Array.isArray(codes) ? codes.length : n) + ' código(s) generados', 'success');
+    await renderManage();
+  }
+
+  // ------------------------------------------------------------------
+  // Estado, borrados y códigos
+  // ------------------------------------------------------------------
+  async function setStatus(status) {
+    if (!state.electionId || ['draft', 'open', 'closed'].indexOf(status) === -1) return;
+
+    const election = await q(
+      sb.from('elections').select('*').eq('id', state.electionId).single()
+    );
+    if (election.status === status) return;
+
+    if (status === 'open') {
+      const positions = await q(
+        sb.from('positions').select('id').eq('election_id', state.electionId)
+      );
+      if (!positions.length) {
+        showToast('Agrega al menos un cargo antes de abrir la votación.', 'error');
+        return;
+      }
+
+      const ids = positions.map(function (position) { return position.id; });
+      const candidates = await q(
+        sb.from('candidates').select('id, position_id').in('position_id', ids)
+      );
+      const missing = positions.filter(function (position) {
+        return !candidates.some(function (candidate) {
+          return candidate.position_id === position.id;
+        });
+      });
+
+      if (missing.length && !window.confirm(
+        'Hay ' + missing.length + ' cargo(s) sin candidatos. En esos cargos solo se podrá votar en blanco. ¿Abrir igualmente?'
+      )) return;
+
+      if (!window.confirm('¿Abrir la votación? Los votantes ya podrán usar sus códigos.')) return;
+    } else if (status === 'closed') {
+      if (!window.confirm('¿Cerrar la votación? Los códigos sin usar dejarán de funcionar.')) return;
+    } else {
+      if (!window.confirm('¿Volver a borrador? La papeleta dejará de estar disponible.')) return;
+    }
+
+    await q(sb.from('elections').update({ status: status }).eq('id', state.electionId));
+    showToast('Estado actualizado: ' + (ST[status] || status), 'success');
+    await renderManage();
+  }
+
+  async function deleteElection() {
+    if (!state.electionId) return;
+    const title = state.electionTitle || 'esta elección';
+
+    if (!window.confirm(
+      '¿Borrar "' + title + '"? Se eliminarán cargos, candidatos, códigos y votos. No se puede deshacer.'
+    )) return;
+
+    const id = state.electionId;
+    const positions = await q(sb.from('positions').select('id').eq('election_id', id));
+    const ids = positions.map(function (position) { return position.id; });
+    const candidates = ids.length
+      ? await q(sb.from('candidates').select('photo_path').in('position_id', ids))
+      : [];
+
+    await q(sb.from('elections').delete().eq('id', id));
+    await removePhotos(candidates.map(function (candidate) { return candidate.photo_path; }));
+
+    state.electionId = null;
+    state.electionTitle = '';
+    state.tab = 'papeleta';
+    showToast('Elección eliminada', 'success');
+    await renderHome();
+  }
+
+  async function deletePosition(id, name) {
+    if (!id) return;
+    if (!window.confirm(
+      '¿Borrar el cargo "' + (name || '') + '"? Se borrarán sus candidatos y los votos de ese cargo.'
+    )) return;
+
+    const candidates = await q(
+      sb.from('candidates').select('photo_path').eq('position_id', id)
+    );
+    await q(sb.from('positions').delete().eq('id', id));
+    await removePhotos(candidates.map(function (candidate) { return candidate.photo_path; }));
+    showToast('Cargo eliminado', 'success');
+    await renderManage();
+  }
+
+  async function deleteCandidate(id, name, photo) {
+    if (!id) return;
+    if (!window.confirm(
+      '¿Borrar a "' + (name || 'este candidato') + '"? También se borrarán los votos que haya recibido.'
+    )) return;
+
+    await q(sb.from('candidates').delete().eq('id', id));
+    await removePhotos([photo]);
+    showToast('Candidato eliminado', 'success');
+    await renderManage();
+  }
+
+  async function copyAllCodes() {
+    const codes = Array.isArray(state.codes) ? state.codes : [];
+    if (!codes.length) {
+      showToast('No hay códigos sin usar.', 'error');
+      return;
+    }
+    const ok = await copyText(codes.join('\n'));
+    showToast(
+      ok ? codes.length + ' código(s) copiados' : 'No se pudo copiar',
+      ok ? 'success' : 'error'
+    );
+  }
+
+  function downloadCodes() {
+    const codes = Array.isArray(state.codes) ? state.codes : [];
+    if (!codes.length) {
+      showToast('No hay códigos sin usar para descargar.', 'error');
+      return;
+    }
+    const csv = '\ufeffcodigo\n' + codes.join('\n');
+    downloadText('codigos-' + slugify(state.electionTitle) + '.csv', csv, 'text/csv');
+    showToast('CSV descargado', 'success');
+  }
+
+  // ------------------------------------------------------------------
+  // Sesión, eventos y arranque
+  // ------------------------------------------------------------------
+  async function logout() {
+    try {
+      await sb.auth.signOut();
+    } catch (error) {
+      console.warn(error);
+    }
+    state.session = null;
+    state.electionId = null;
+    state.tab = 'papeleta';
+    state.codes = [];
+    renderLogin();
+    showToast('Sesión cerrada');
+  }
+
+  async function refresh() {
+    if (setupError) return renderSetupError(setupError);
+    if (!state.session) return renderLogin();
+    if (state.electionId) return renderManage();
+    return renderHome();
+  }
+
+  async function onSubmit(event) {
+    const form = event.target.closest('form[data-form]');
+    if (!form) return;
+    event.preventDefault();
+    if (form.dataset.busy === '1') return;
+
+    const action = form.dataset.form;
+    const button = form.querySelector('button[type="submit"]');
+    const original = button ? button.textContent : '';
+    const busyText = action === 'login' ? 'Entrando…'
+      : action === 'generate-codes' ? 'Generando…'
+      : action === 'add-candidate' ? 'Subiendo…'
+      : 'Guardando…';
+
+    form.dataset.busy = '1';
+    if (button) {
+      button.disabled = true;
+      button.textContent = busyText;
+    }
+
+    try {
+      await handleForm(action, Object.fromEntries(new FormData(form)), form);
+    } catch (error) {
+      showToast(errorMessage(error), 'error');
+    } finally {
+      form.dataset.busy = '0';
+      if (button && button.isConnected) {
+        button.disabled = false;
+        button.textContent = original;
+      }
+    }
+  }
+
+  async function onClick(event) {
+    const target = event.target.closest('[data-action]');
+    if (!target || !app.contains(target)) return;
+
+    const action = target.dataset.action;
+    if (!action) return;
+    event.preventDefault();
+
+    try {
+      switch (action) {
+        case 'retry':
+          return refresh();
+        case 'logout':
+          return logout();
+        case 'open-election':
+          state.electionId = target.dataset.id;
+          state.tab = 'papeleta';
+          return renderManage();
+        case 'back-home':
+          state.electionId = null;
+          state.tab = 'papeleta';
+          return renderHome();
+        case 'tab':
+          state.tab = target.dataset.tab || 'papeleta';
+          return renderManage();
+        case 'set-status':
+          return setStatus(target.dataset.status);
+        case 'copy-code': {
+          const ok = await copyText(target.dataset.code || '');
+          showToast(ok ? 'Código copiado' : 'No se pudo copiar', ok ? 'success' : 'error');
+          return;
+        }
+        case 'copy-all-codes':
+          return copyAllCodes();
+        case 'download-codes':
+          return downloadCodes();
+        case 'delete-election':
+          return deleteElection();
+        case 'delete-position':
+          return deletePosition(target.dataset.id, target.dataset.name);
+        case 'delete-candidate':
+          return deleteCandidate(target.dataset.id, target.dataset.name, target.dataset.photo);
+        default:
+          return;
+      }
+    } catch (error) {
+      showToast(errorMessage(error), 'error');
+    }
+  }
+
+  async function init() {
+    if (setupError) {
+      renderSetupError(setupError);
+      return;
+    }
+
+    app.addEventListener('submit', onSubmit);
+    app.addEventListener('click', onClick);
+
+    try {
+      const sessionResult = await sb.auth.getSession();
+      if (sessionResult.error) throw sessionResult.error;
+      let session = sessionResult.data.session;
+
+      if (session) {
+        const userResult = await sb.auth.getUser();
+        if (userResult.error) {
+          const message = String(userResult.error.message || '');
+          if (!/fetch|network/i.test(message)) {
+            await sb.auth.signOut();
+            session = null;
+          }
+        }
+      }
+
+      state.session = session;
+      state.email = (session && session.user && session.user.email) || '';
+
+      if (session) await renderHome();
+      else renderLogin();
+    } catch (error) {
+      renderLogin(errorMessage(error));
+    }
+
+    sb.auth.onAuthStateChange(function (event, session) {
+      if (event === 'SIGNED_OUT') {
+        state.session = null;
+        state.electionId = null;
+        setTimeout(function () { renderLogin(); }, 0);
+      } else if (event === 'SIGNED_IN' && session && !state.session) {
+        state.session = session;
+        state.email = session.user ? session.user.email || '' : '';
+        setTimeout(function () { refresh(); }, 0);
+      }
+    });
+  }
+
+  init();
+})();

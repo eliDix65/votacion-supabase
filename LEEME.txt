@@ -1,0 +1,239 @@
+============================================================
+ VOTACIÓN VIRTUAL CON SUPABASE
+ HTML + CSS + JavaScript puro (sin frameworks, sin build)
+============================================================
+
+ARCHIVOS
+--------
+  index.html          Pantalla donde se vota (pública).
+  admin.html          Panel de administración (solo administrador).
+  assets/config.js    URL y anon key de tu proyecto Supabase.
+  assets/voter.js     Lógica de la papeleta y del voto.
+  assets/admin.js     Lógica del panel de administración.
+  assets/theme.js     Cambio de modo claro / oscuro.
+  assets/style.css    Estilos (mobile first, claro y oscuro).
+  schema.sql          Tablas, RLS, funciones RPC y bucket de fotos.
+  LEEME.txt           Este archivo.
+
+
+PASO 1 · CREAR EL PROYECTO EN SUPABASE
+--------------------------------------
+1. Entra a https://supabase.com y crea un proyecto gratis.
+2. Espera a que termine de aprovisionarse.
+3. En Project Settings > API copia la Project URL y la anon key
+   (o publishable key): las usarás en el Paso 5.
+
+
+PASO 2 · EJECUTAR schema.sql
+----------------------------
+1. En el panel de Supabase abre: SQL Editor > New query.
+2. Copia TODO el contenido de schema.sql y pégalo.
+3. Pulsa Run. Debe terminar sin errores.
+   - Crea las tablas: elections, positions, candidates, codes, votes.
+   - Activa RLS en todas.
+   - Crea las funciones: get_ballot, cast_vote, results y
+     admin_generate_codes.
+   - Crea el bucket público "fotos" (JPG/PNG/WebP, máx. 3 MB).
+   - Deja permisos de tabla solo para "authenticated"; "anon" no
+     puede leer ni escribir tablas directamente.
+
+Si ya habías ejecutado la versión anterior de este mismo schema,
+puedes volver a ejecutarlo sin borrar datos: actualiza políticas,
+funciones y el bucket. Si vienes de un schema viejo con otras
+columnas y quieres empezar de cero, ejecuta primero (esto BORRA los
+datos):
+  drop table if exists public.votes, public.codes, public.candidates,
+    public.positions, public.elections cascade;
+y vuelve a ejecutar schema.sql.
+
+
+PASO 3 · CREAR EL USUARIO ADMINISTRADOR
+---------------------------------------
+1. Ve a Authentication > Users > Add user.
+2. Escribe tu correo y una contraseña segura.
+3. Marca "Auto Confirm User" (o confirma el correo después).
+4. Ese es el único usuario que podrá entrar a admin.html.
+
+
+PASO 4 · DESACTIVAR EL REGISTRO DE NUEVOS USUARIOS  (MUY IMPORTANTE)
+--------------------------------------------------------------------
+1. Ve a Authentication > Sign In / Providers (según la versión del
+   panel puede aparecer como Authentication > Settings).
+2. En la sección "User Signups" desactiva "Allow new users to sign up"
+   (Permitir que se registren nuevos usuarios).
+3. Si existe "Allow anonymous sign-ins", déjalo desactivado.
+4. No compartas la URL de admin.html ni la contraseña.
+
+Sin esto, cualquiera podría crear una cuenta y entrar al panel. Las
+políticas RLS dan permisos al rol "authenticated", por eso es
+imprescindible que no se puedan crear usuarios nuevos.
+
+
+PASO 5 · CONECTAR TU PROYECTO (assets/config.js)
+------------------------------------------------
+1. En Supabase ve a Project Settings > API (o Data API).
+2. Copia la "Project URL" y la clave "anon" (o "publishable").
+3. Abre assets/config.js y reemplaza:
+     const SUPABASE_URL = 'https://TU-PROYECTO.supabase.co';
+     const SUPABASE_ANON_KEY = 'TU-CLAVE-ANON-O-PUBLISHABLE';
+   por tus datos reales.
+4. Guarda el archivo.
+
+IMPORTANTE: usa solo la anon key / publishable key. Es pública y
+está hecha para el navegador. NUNCA pongas la service_role key en
+este proyecto: se saltaría todas las reglas de seguridad.
+
+La librería cargada por CDN está fijada en esta versión:
+  @supabase/supabase-js@2.120.1
+
+
+PASO 6 · PROBAR EN LOCAL
+------------------------
+No abras index.html con doble clic (file://): los navegadores
+bloquean el portapapeles y otras APIs que necesitan un origen
+seguro (http://localhost o HTTPS). Usa un servidor local. Por
+ejemplo, con Node instalado:
+    npx serve -l 8080 .
+o con Python:
+    python -m http.server 8080
+Luego abre:
+    http://localhost:8080/admin.html   (administración)
+    http://localhost:8080/index.html   (votar)
+
+Prueba rápida:
+1. Entra a admin.html con el correo y contraseña del administrador.
+2. Crea una elección.
+3. Agrega cargos (ej: Personero, Contralor).
+4. Agrega candidatos con nombre y foto.
+5. Genera 5 códigos de prueba y copia uno.
+6. Abre la elección ("Abrir votación").
+7. En una ventana de incógnito abre index.html, escribe el código,
+   elige una opción en cada cargo, revisa y confirma.
+8. Vuelve a admin.html > Resultados: debe aparecer 1 voto y el
+   código debe figurar como usado.
+9. Comprueba que el mismo código ya no se puede usar otra vez.
+
+CONSEJO: abre la votación solo cuando la papeleta esté lista. Si
+editas cargos o candidatos con la votación abierta, los cambios se
+ven al instante y podrían afectar a votantes que estén votando.
+
+
+PASO 7 · SUBIRLO A UN HOSTING ESTÁTICO GRATIS
+---------------------------------------------
+El proyecto es solo archivos estáticos: no necesita build ni
+servidor propio. Sube la carpeta completa (con assets/ dentro) y
+comprueba que assets/config.js ya tiene tus datos.
+
+Opción A · Netlify Drop (la más rápida)
+1. Entra a https://app.netlify.com/drop
+2. Arrastra la carpeta del proyecto (la que contiene index.html).
+3. Netlify te da una URL HTTPS. Tus páginas quedan en:
+     https://TU-SITIO.netlify.app/            -> votar
+     https://TU-SITIO.netlify.app/admin.html  -> administrar
+4. Si quieres, crea una cuenta gratis para conservar el sitio y
+   cambiar el nombre del subdominio en Site settings.
+
+Opción B · Cloudflare Pages
+1. Entra a https://dash.cloudflare.com > Workers & Pages.
+2. Create > Pages > Upload assets (o conecta un repositorio).
+3. Sube la carpeta del proyecto. No pongas comando de build; el
+   directorio de salida es la raíz.
+4. Obtendrás https://TU-PROYECTO.pages.dev
+
+Opción C · GitHub Pages
+1. Crea un repositorio en GitHub y sube todos los archivos a la
+   rama main (respetando la carpeta assets/).
+2. En el repositorio: Settings > Pages > Build and deployment.
+3. Source: Deploy from a branch. Branch: main, carpeta / (root).
+4. Espera unos minutos. La URL será:
+     https://TU-USUARIO.github.io/TU-REPO/
+     https://TU-USUARIO.github.io/TU-REPO/admin.html
+   Las rutas del proyecto son relativas, así que funciona en un
+   subdirectorio.
+
+Opción D · Vercel
+1. Crea una cuenta en https://vercel.com y sube/importa el proyecto.
+2. Framework Preset: Other. Build Command: vacío. Output Directory: .
+3. Deploy. Obtendrás una URL HTTPS gratuita.
+
+TODAS dan HTTPS, necesario para que funcionen el portapapeles y
+crypto.randomUUID en todos los navegadores. No hace falta configurar
+CORS adicional en Supabase para el frontend.
+
+
+CÓMO SE USA EL PANEL
+--------------------
+- Elecciones: crear, renombrar título, borrar. Estados:
+    Borrador  -> se prepara la papeleta, no se puede votar.
+    Abierta   -> los códigos válidos pueden votar.
+    Cerrada   -> no se puede votar; se pueden ver resultados.
+  Al cerrar, los códigos sin usar dejan de funcionar. Si reabres,
+  vuelven a servir los que no se hayan usado.
+- Papeleta: crear/renombrar/borrar cargos; agregar, renombrar y
+  borrar candidatos (con foto opcional).
+  Borrar un cargo borra sus candidatos y los votos de ese cargo.
+  Borrar un candidato borra los votos que haya recibido.
+- Códigos: se generan en el servidor (1 a 500 por lote), son únicos,
+  de 6 caracteres y sin O, 0, I ni 1. La pestaña muestra los códigos
+  sin usar, permite copiarlos o descargarlos en CSV. Un código = un
+  voto; los usados no se muestran.
+- Resultados: votos por candidato y voto en blanco, con porcentajes,
+  total de códigos generados/usados y participación. Pulsa
+  "Actualizar" para refrescar. También se puede imprimir la página.
+- El botón de luna/sol (arriba a la derecha) cambia entre modo claro
+  y oscuro; la preferencia queda guardada en el navegador.
+
+
+CÓMO FUNCIONA LA SEGURIDAD
+--------------------------
+- RLS activado en elections, positions, candidates, codes y votes.
+- Solo el rol authenticated (el administrador) tiene permisos de
+  tabla y políticas RLS. Al rol anon se le revocaron los permisos.
+- El votante entra por index.html y solo puede llamar dos RPC:
+    get_ballot(p_code)  -> valida código sin usar y elección abierta;
+                           devuelve título, cargos, candidatos y fotos.
+    cast_vote(p_code, p_choices)
+                        -> en una transacción: bloquea el código con
+                           FOR UPDATE, valida que siga sin usar y que
+                           la elección esté abierta, valida que cada
+                           cargo tenga una opción y que cada candidato
+                           pertenezca al cargo, inserta los votos y
+                           marca used_at. Si algo falla, no guarda nada.
+- La tabla votes NO guarda el código: el voto es anónimo. El código
+  solo se marca como usado.
+- results(p_election) y admin_generate_codes(...) son SECURITY
+  DEFINER y solo se pueden ejecutar como authenticated.
+- Las fotos se suben al bucket público "fotos" (máx. 3 MB, solo
+  JPG/PNG/WebP). Solo el administrador puede subir, ver por API y
+  borrar; la lectura pública es por URL.
+- Todo texto que viene de la base de datos se escapa antes de
+  insertarlo en el HTML para evitar XSS.
+- El registro de nuevos usuarios DEBE estar desactivado en Supabase.
+
+
+SOLUCIÓN DE PROBLEMAS
+---------------------
+- "Falta configurar Supabase": revisa assets/config.js; deben estar
+  reemplazados los dos valores y la URL debe empezar por https://.
+- "No se pudo cargar Supabase": el CDN no respondió; revisa internet
+  y recarga. La versión está fijada en index.html y admin.html.
+- No puedo iniciar sesión: confirma que el usuario existe en
+  Authentication > Users y que está confirmado (Auto Confirm User).
+  Si olvidaste la contraseña, resetéala desde el panel de Supabase.
+- "permission denied" o error de RLS: asegúrate de haber ejecutado
+  schema.sql completo y de estar logueado como administrador.
+- "function ... does not exist": vuelve a ejecutar schema.sql o
+  recarga la caché de esquema en Project Settings > API.
+- No suben las fotos: verifica que el bucket "fotos" existe y que
+  las políticas de storage.objects se crearon; usa JPG, PNG o WebP
+  de máximo 3 MB.
+- El código dice "inválido" o "ya fue usado": revisa que la elección
+  esté Abierta, que el código esté bien escrito (6 caracteres, sin
+  O/0/I/1) y que no se haya usado antes.
+- El navegador no copia códigos: debe ser HTTPS o localhost. También
+  puedes descargar el CSV.
+
+Para vaciar todas las votaciones sin borrar el esquema (opcional):
+  truncate table public.votes, public.codes, public.candidates,
+    public.positions, public.elections restart identity cascade;
+  (las fotos antiguas se pueden borrar desde Storage > fotos).
