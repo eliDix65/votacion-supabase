@@ -31,6 +31,7 @@
   const ST = { draft: 'Borrador', open: 'Abierta', closed: 'Cerrada' };
   const MAX_FILE = 3 * 1024 * 1024;
   const MIME_EXT = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' };
+  const CLAIM_MINUTES = 30;
 
   const state = {
     session: null,
@@ -39,6 +40,7 @@
     electionTitle: '',
     tab: 'papeleta', // papeleta | codigos | resultados
     codes: [],
+    qrReady: true,
     renderId: 0,
   };
 
@@ -171,30 +173,42 @@
     }
   }
 
-  async function countCodes(electionId, used) {
+  async function countCodes(electionId, mode) {
     let query = sb.from('codes')
       .select('code', { count: 'exact', head: true })
       .eq('election_id', electionId);
-    if (used) query = query.not('used_at', 'is', null);
+
+    if (mode === 'used') {
+      query = query.not('used_at', 'is', null);
+    } else if (mode === 'claimed') {
+      const cutoff = new Date(Date.now() - CLAIM_MINUTES * 60000).toISOString();
+      query = query.is('used_at', null).gt('claimed_at', cutoff);
+    }
+
     const result = await query;
     if (result.error) throw result.error;
     return result.count || 0;
   }
 
-  async function fetchUnusedCodes(electionId) {
+  async function fetchUnusedCodes(electionId, withClaims) {
     const all = [];
     const pageSize = 1000;
+    const cutoff = Date.now() - CLAIM_MINUTES * 60000;
     // Tope de seguridad: 50 000 códigos sin usar por elección.
     for (let from = 0; from < 50000; from += pageSize) {
       const result = await sb.from('codes')
-        .select('code')
+        .select(withClaims ? 'code, claimed_at' : 'code')
         .eq('election_id', electionId)
         .is('used_at', null)
         .order('code')
         .range(from, from + pageSize - 1);
       if (result.error) throw result.error;
       const page = result.data || [];
-      all.push.apply(all, page.map(function (row) { return row.code; }));
+      page.forEach(function (row) {
+        if (!withClaims || !row.claimed_at || new Date(row.claimed_at).getTime() < cutoff) {
+          all.push(row.code);
+        }
+      });
       if (page.length < pageSize) break;
     }
     return all;
@@ -344,8 +358,8 @@
       const results = await Promise.all([
         q(sb.from('elections').select('*').eq('id', id).single()),
         q(sb.from('positions').select('*').eq('election_id', id).order('created_at')),
-        countCodes(id, false),
-        countCodes(id, true),
+        countCodes(id, 'total'),
+        countCodes(id, 'used'),
       ]);
 
       const election = results[0];
@@ -353,6 +367,19 @@
       const totalCodes = results[2];
       const usedCodes = results[3];
       const positionIds = positions.map(function (position) { return position.id; });
+
+      let claimedCodes = 0;
+      let qrReady = true;
+      try {
+        claimedCodes = await countCodes(id, 'claimed');
+      } catch (error) {
+        if (/claimed_at|column.*does not exist|schema cache/i.test(errorMessage(error))) {
+          qrReady = false;
+        } else {
+          throw error;
+        }
+      }
+      state.qrReady = qrReady;
 
       const extra = await Promise.all([
         positionIds.length
@@ -362,7 +389,7 @@
           ? q(sb.rpc('results', { p_election: id }))
           : [],
         state.tab === 'codigos'
-          ? fetchUnusedCodes(id)
+          ? fetchUnusedCodes(id, qrReady)
           : [],
       ]);
 
@@ -378,7 +405,7 @@
 
       let content = '';
       if (state.tab === 'codigos') {
-        content = codesTab(totalCodes, usedCodes, freeCodes);
+        content = codesTab(totalCodes, usedCodes, claimedCodes, freeCodes, qrReady);
       } else if (state.tab === 'resultados') {
         content = resultsTab(positions, candidates, voteResults, totalCodes, usedCodes);
       } else {
@@ -536,8 +563,8 @@
   // ------------------------------------------------------------------
   // Pestaña: códigos
   // ------------------------------------------------------------------
-  function codesTab(total, used, free) {
-    const freeCount = Math.max(0, total - used);
+  function codesTab(total, used, claimed, free, qrReady) {
+    const freeCount = Math.max(0, total - used - claimed);
     const pct = total ? Math.round((used / total) * 100) : 0;
 
     const list = free.length
@@ -546,21 +573,33 @@
           '<button class="btn small" type="button" data-action="download-codes">Descargar CSV</button>' +
         '</div>' +
         '<details class="panel"' + (free.length <= 80 ? ' open' : '') + '>' +
-          '<summary>Ver códigos sin usar (' + free.length + ')</summary>' +
+          '<summary>Ver códigos disponibles (' + free.length + ')</summary>' +
           '<div class="code-chips">' + free.map(codeChip).join('') + '</div>' +
         '</details>' +
         (free.length < freeCount
-          ? '<p class="small muted mt-12 mb-0">Mostrando ' + free.length + ' de ' + freeCount + ' códigos sin usar.</p>'
+          ? '<p class="small muted mt-12 mb-0">Mostrando ' + free.length + ' de ' + freeCount + ' códigos disponibles.</p>'
           : '')
-      : '<p class="small muted">No hay códigos sin usar.</p>';
+      : '<p class="small muted">No hay códigos disponibles.</p>';
+
+    const qrBlock = qrReady
+      ? qrCard()
+      : '<section class="card">' +
+          '<h2>QR para votar</h2>' +
+          '<div class="alert warn" role="alert">' +
+            'Para activar el QR, vuelve a ejecutar <b>schema.sql</b> en Supabase. ' +
+            'Mientras tanto, los códigos manuales siguen funcionando.' +
+          '</div>' +
+        '</section>';
 
     return '<h2 class="section-title">Códigos de votantes</h2>' +
       '<div class="stat-grid">' +
         '<div class="stat"><span class="n">' + total + '</span><span class="l">Generados</span></div>' +
         '<div class="stat"><span class="n">' + used + '</span><span class="l">Usados</span></div>' +
-        '<div class="stat"><span class="n">' + freeCount + '</span><span class="l">Sin usar</span></div>' +
-        '<div class="stat"><span class="n">' + pct + '%</span><span class="l">Participación</span></div>' +
+        '<div class="stat"><span class="n">' + claimed + '</span><span class="l">Entregados</span></div>' +
+        '<div class="stat"><span class="n">' + freeCount + '</span><span class="l">Disponibles</span></div>' +
       '</div>' +
+      '<p class="small muted">Participación: ' + used + ' de ' + total + ' · ' + pct + '%</p>' +
+      qrBlock +
       '<section class="card">' +
         '<h2>Generar códigos</h2>' +
         '<p class="small muted">Cada código permite un voto. Se generan en el servidor, son únicos y no usan letras ambiguas (O, I, 0, 1).</p>' +
@@ -570,9 +609,76 @@
         '</form>' +
       '</section>' +
       '<section class="card">' +
-        '<h2>Códigos sin usar (' + freeCount + ')</h2>' +
+        '<h2>Códigos disponibles (' + freeCount + ')</h2>' +
+        '<p class="small muted">Puedes entregarlos manualmente o dejar que el QR los reparta.</p>' +
         list +
       '</section>';
+  }
+
+  function qrUrl(electionId) {
+    return new URL('index.html?qr=' + encodeURIComponent(electionId), window.location.href).href;
+  }
+
+  function qrCard() {
+    const url = qrUrl(state.electionId);
+    let svg = '';
+    try {
+      if (typeof qrcode === 'function') {
+        const qr = qrcode(0, 'M');
+        qr.addData(url);
+        qr.make();
+        svg = qr.createSvgTag({ cellSize: 4, margin: 16, scalable: true });
+      }
+    } catch (error) {
+      console.warn('No se pudo generar el QR:', error);
+    }
+
+    return '<section class="card qr-card">' +
+      '<h2>QR para votar</h2>' +
+      '<p class="small muted">Muestra este QR en la entrada. Cada persona que lo escanee recibirá un código automáticamente y pasará directo a la papeleta.</p>' +
+      (svg
+        ? '<div class="qr-box" data-qr-url="' + esc(url) + '">' + svg + '</div>'
+        : '<div class="alert error" role="alert">No se pudo generar el QR. Revisa que <b>assets/qrcode.js</b> esté cargado.</div>') +
+      '<p class="small muted center qr-url">' + esc(url) + '</p>' +
+      '<div class="qr-actions">' +
+        '<button class="btn small" type="button" data-action="print-qr">Imprimir QR</button>' +
+        '<button class="btn small ghost" type="button" data-action="copy-qr-url" data-url="' + esc(url) + '">Copiar enlace</button>' +
+      '</div>' +
+      '<p class="small muted center mt-12 mb-0">Si un código no se usa, se libera solo a los ' + CLAIM_MINUTES + ' minutos.</p>' +
+    '</section>';
+  }
+
+  function printQr() {
+    const box = document.querySelector('.qr-box');
+    const svg = box ? box.querySelector('svg') : null;
+    if (!box || !svg) {
+      showToast('No se pudo generar el QR.', 'error');
+      return;
+    }
+
+    const url = box.dataset.qrUrl || '';
+    const win = window.open('', '_blank', 'width=680,height=800');
+    if (!win) {
+      showToast('Permite las ventanas emergentes para imprimir el QR.', 'error');
+      return;
+    }
+
+    win.document.open();
+    win.document.write(
+      '<!doctype html><html lang="es"><head><meta charset="utf-8">' +
+      '<title>QR para votar</title><style>' +
+      'body{font-family:system-ui,-apple-system,Segoe UI,sans-serif;text-align:center;padding:28px;color:#172033}' +
+      'h1{font-size:26px;margin:0 0 8px}p{max-width:560px;margin:14px auto;color:#475569;word-break:break-all}' +
+      'svg{width:min(80vw,540px);height:auto}' +
+      '</style></head><body><h1>Escanea para votar</h1>' +
+      '<p>Este QR entrega un código automáticamente. Cada código sirve para un solo voto.</p>' +
+      svg.outerHTML +
+      '<p>' + esc(url) + '</p>' +
+      '</body></html>'
+    );
+    win.document.close();
+    win.focus();
+    setTimeout(function () { win.print(); }, 350);
   }
 
   function codeChip(code) {
@@ -1034,6 +1140,13 @@
           return copyAllCodes();
         case 'download-codes':
           return downloadCodes();
+        case 'copy-qr-url': {
+          const ok = await copyText(target.dataset.url || '');
+          showToast(ok ? 'Enlace copiado' : 'No se pudo copiar', ok ? 'success' : 'error');
+          return;
+        }
+        case 'print-qr':
+          return printQr();
         case 'delete-election':
           return deleteElection();
         case 'delete-position':

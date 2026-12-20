@@ -10,6 +10,7 @@ ARCHIVOS
   assets/config.js    URL y anon key de tu proyecto Supabase.
   assets/voter.js     Lógica de la papeleta y del voto.
   assets/admin.js     Lógica del panel de administración.
+  assets/qrcode.js    Generador local de QR (qrcode-generator, licencia MIT).
   assets/theme.js     Cambio de modo claro / oscuro.
   assets/style.css    Estilos (mobile first, claro y oscuro).
   schema.sql          Tablas, RLS, funciones RPC y bucket de fotos.
@@ -31,17 +32,20 @@ PASO 2 · EJECUTAR schema.sql
 3. Pulsa Run. Debe terminar sin errores.
    - Crea las tablas: elections, positions, candidates, codes, votes.
    - Activa RLS en todas.
-   - Crea las funciones: get_ballot, cast_vote, results y
+   - Crea las funciones: get_ballot, cast_vote, claim_code, results y
      admin_generate_codes.
    - Crea el bucket público "fotos" (JPG/PNG/WebP, máx. 3 MB).
    - Deja permisos de tabla solo para "authenticated"; "anon" no
      puede leer ni escribir tablas directamente.
 
-Si ya habías ejecutado la versión anterior de este mismo schema,
+Si ya habías ejecutado una versión anterior de este mismo schema,
 puedes volver a ejecutarlo sin borrar datos: actualiza políticas,
-funciones y el bucket. Si vienes de un schema viejo con otras
-columnas y quieres empezar de cero, ejecuta primero (esto BORRA los
-datos):
+funciones y el bucket, agrega la columna codes.claimed_at y la
+función claim_code, y conserva los códigos ya generados. Si acabas
+de actualizar y Supabase no reconoce claim_code o claimed_at, recarga
+la caché del esquema en Project Settings > API o espera un minuto.
+Si vienes de un schema viejo con otras columnas y quieres empezar de
+cero, ejecuta primero (esto BORRA los datos):
   drop table if exists public.votes, public.codes, public.candidates,
     public.positions, public.elections cascade;
 y vuelve a ejecutar schema.sql.
@@ -113,6 +117,19 @@ Prueba rápida:
    código debe figurar como usado.
 9. Comprueba que el mismo código ya no se puede usar otra vez.
 
+Prueba del QR (un código automático por navegador):
+10. En admin.html > Códigos, baja al bloque "QR para votar".
+11. Abre el enlace del QR en una ventana de incógnito (o escanea el
+    QR con el celular). Debe asignarse un código y aparecer la
+    papeleta directamente.
+12. Recarga esa misma página: debe mostrar el mismo código, no uno
+    nuevo.
+13. Vota y vuelve a abrir el enlace del QR en ese navegador: debe
+    indicar que el código ya fue usado.
+14. Abre el enlace en otra ventana de incógnito (simula otro
+    navegador): recibirá un código distinto. Esto es esperado: el
+    bloqueo es por navegador, no por persona (ver sección del QR).
+
 CONSEJO: abre la votación solo cuando la papeleta esté lista. Si
 editas cargos o candidatos con la votación abierta, los cambios se
 ven al instante y podrían afectar a votantes que estén votando.
@@ -121,8 +138,14 @@ ven al instante y podrían afectar a votantes que estén votando.
 PASO 7 · SUBIRLO A UN HOSTING ESTÁTICO GRATIS
 ---------------------------------------------
 El proyecto es solo archivos estáticos: no necesita build ni
-servidor propio. Sube la carpeta completa (con assets/ dentro) y
-comprueba que assets/config.js ya tiene tus datos.
+servidor propio. Sube la carpeta completa (con assets/ dentro y
+assets/qrcode.js incluido) y comprueba que assets/config.js ya tiene
+tus datos.
+
+Este proyecto está publicado con GitHub Pages en:
+  https://elidix65.github.io/votacion-supabase/
+  https://elidix65.github.io/votacion-supabase/admin.html
+(ver Opción C). Cualquiera de estas opciones sirve:
 
 Opción A · Netlify Drop (la más rápida)
 1. Entra a https://app.netlify.com/drop
@@ -174,9 +197,19 @@ CÓMO SE USA EL PANEL
   Borrar un cargo borra sus candidatos y los votos de ese cargo.
   Borrar un candidato borra los votos que haya recibido.
 - Códigos: se generan en el servidor (1 a 500 por lote), son únicos,
-  de 6 caracteres y sin O, 0, I ni 1. La pestaña muestra los códigos
-  sin usar, permite copiarlos o descargarlos en CSV. Un código = un
-  voto; los usados no se muestran.
+  de 6 caracteres y sin O, 0, I ni 1. La pestaña muestra:
+    Generados     -> todos los códigos creados.
+    Usados        -> códigos con los que ya se votó.
+    Entregados    -> códigos que el QR ya asignó y aún no se usan.
+    Disponibles   -> códigos libres para entregar (manual o por QR).
+  - QR para votar: muestra un QR y su enlace. Al escanearlo, la
+    página asigna un código disponible automáticamente y abre la
+    papeleta con ese código ya puesto. El admin puede imprimir el QR
+    o copiar el enlace.
+  - Los códigos disponibles se pueden copiar o descargar en CSV.
+  - Un código = un voto; los usados no se muestran.
+  - Si un código entregado por el QR no se usa en 30 minutos, se
+    libera automáticamente y vuelve a estar Disponible.
 - Resultados: votos por candidato y voto en blanco, con porcentajes,
   total de códigos generados/usados y participación. Pulsa
   "Actualizar" para refrescar. También se puede imprimir la página.
@@ -184,14 +217,55 @@ CÓMO SE USA EL PANEL
   y oscuro; la preferencia queda guardada en el navegador.
 
 
+QR: UN CÓDIGO POR NAVEGADOR (LEER ANTES DE USARLO)
+-------------------------------------------------
+Cómo funciona:
+1. Genera códigos y abre la votación.
+2. Muestra el QR "QR para votar" en la entrada del lugar de votación.
+3. La persona lo escanea con la cámara del celular. La página pide al
+   servidor un código disponible (claim_code), lo guarda en ese
+   navegador (localStorage) y abre la papeleta con el código ya puesto.
+4. Si recarga la página en el mismo navegador, ve el mismo código; no
+   se gasta otro.
+5. Al confirmar el voto, el código queda marcado como usado.
+6. Si el código entregado no se usa en 30 minutos, se libera solo y
+   otra persona puede recibirlo.
+
+Límites importantes (léelos antes de usarlo en una votación real):
+- Es "un código por navegador", NO "un código por persona".
+  Alguien puede abrir el QR en incógnito, en otro celular, en otro
+  navegador o borrando los datos del sitio y recibir otro código.
+- El QR es un dispensador público de códigos: cualquiera que tenga
+  el enlace (o la URL index.html?qr=<id>) puede pedir códigos, incluso
+  por API. Muéstralo solo en el lugar y durante la votación; no lo
+  publiques en redes ni lo compartas por WhatsApp.
+- Funciona bien cuando hay una persona del colegio vigilando la
+  entrada. Para una votación formal a distancia hace falta lista de
+  votantes o inicio de sesión por persona.
+- Genera entre 10% y 20% más códigos de los votantes esperados.
+- Si un código entregado se libera a los 30 minutos y otra persona lo
+  usa, el primer navegador verá "Este código ya fue usado". Bajo
+  supervisión, esa persona puede abrir el enlace en una ventana de
+  incógnito o borrar los datos del sitio para recibir uno nuevo.
+- El bloqueo por navegador es una medida disuasiva, no una
+  verificación de identidad.
+
+
 CÓMO FUNCIONA LA SEGURIDAD
 --------------------------
 - RLS activado en elections, positions, candidates, codes y votes.
 - Solo el rol authenticated (el administrador) tiene permisos de
   tabla y políticas RLS. Al rol anon se le revocaron los permisos.
-- El votante entra por index.html y solo puede llamar dos RPC:
+- El votante entra por index.html y solo puede llamar tres RPC:
     get_ballot(p_code)  -> valida código sin usar y elección abierta;
                            devuelve título, cargos, candidatos y fotos.
+    claim_code(p_election)
+                        -> entrega UN código sin usar y no reclamado
+                           (o cuyo reclamo tiene más de 30 minutos),
+                           lo bloquea con FOR UPDATE SKIP LOCKED y
+                           marca claimed_at. Solo devuelve un código
+                           por llamada, nunca la lista completa.
+                           Solo funciona si la elección está abierta.
     cast_vote(p_code, p_choices)
                         -> en una transacción: bloquea el código con
                            FOR UPDATE, valida que siga sin usar y que
@@ -200,15 +274,20 @@ CÓMO FUNCIONA LA SEGURIDAD
                            pertenezca al cargo, inserta los votos y
                            marca used_at. Si algo falla, no guarda nada.
 - La tabla votes NO guarda el código: el voto es anónimo. El código
-  solo se marca como usado.
+  solo se marca como usado (used_at); claimed_at indica que el QR ya
+  lo entregó a un navegador.
 - results(p_election) y admin_generate_codes(...) son SECURITY
   DEFINER y solo se pueden ejecutar como authenticated.
 - Las fotos se suben al bucket público "fotos" (máx. 3 MB, solo
   JPG/PNG/WebP). Solo el administrador puede subir, ver por API y
   borrar; la lectura pública es por URL.
 - Todo texto que viene de la base de datos se escapa antes de
-  insertarlo en el HTML para evitar XSS.
+  insertarlo en el HTML para evitar XSS. El QR se genera localmente
+  con assets/qrcode.js, sin enviar datos a servicios externos.
 - El registro de nuevos usuarios DEBE estar desactivado en Supabase.
+- La anon key es pública (va en assets/config.js); la seguridad real
+  depende de RLS, de las RPC y de mantener el registro desactivado.
+  Nunca pongas la service_role key en el proyecto.
 
 
 SOLUCIÓN DE PROBLEMAS
@@ -230,6 +309,23 @@ SOLUCIÓN DE PROBLEMAS
 - El código dice "inválido" o "ya fue usado": revisa que la elección
   esté Abierta, que el código esté bien escrito (6 caracteres, sin
   O/0/I/1) y que no se haya usado antes.
+- El QR dice "El QR todavía no está activado": vuelve a ejecutar
+  schema.sql completo en Supabase para crear claim_code y la columna
+  claimed_at; luego recarga la caché del esquema o espera un minuto.
+- El QR dice "No hay códigos disponibles": genera más códigos o
+  revisa los contadores Generados/Entregados/Disponibles. Los códigos
+  entregados se liberan solos a los 30 minutos si nadie vota con ellos.
+- El QR no aparece o no se genera: verifica que assets/qrcode.js se
+  subió al hosting junto con los demás archivos y recarga sin caché.
+- Al escanear el QR no abre la página: usa la cámara del celular o
+  escribe el enlace completo; debe ser HTTPS (GitHub Pages lo es).
+- Un navegador dice "Este código ya fue usado" al escanear el QR: ese
+  navegador ya votó o su código guardado expiró y otra persona lo usó.
+  Bajo supervisión, abre el enlace en incógnito o borra los datos del
+  sitio para recibir un código nuevo; no reutilices el anterior.
+- Los contadores del panel no cambian solos: están calculados con la
+  hora del dispositivo. Actualiza la pestaña o vuelve a entrar a
+  Códigos para refrescarlos.
 - El navegador no copia códigos: debe ser HTTPS o localhost. También
   puedes descargar el CSV.
 

@@ -759,6 +759,35 @@ img.thumb { display: block; }
 }
 .code-chip button:hover { background: var(--border); color: var(--tx); }
 
+/* ---------- QR ---------- */
+.qr-box {
+  width: fit-content;
+  max-width: 100%;
+  margin: 14px auto;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: #fff;
+}
+.qr-box svg {
+  display: block;
+  width: 280px;
+  max-width: 100%;
+  height: auto;
+}
+.qr-url {
+  word-break: break-all;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: .72rem;
+}
+.qr-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: center;
+  margin-top: 12px;
+}
+
 details.panel {
   margin: 10px 0;
   border: 1px solid var(--border);

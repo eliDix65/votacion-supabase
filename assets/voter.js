@@ -1,5 +1,5 @@
 // FRENTE DE VOTO · index.html
-// Solo usa dos RPC públicas: get_ballot y cast_vote.
+// RPC públicas: get_ballot, cast_vote y claim_code (QR).
 'use strict';
 
 (function () {
@@ -29,12 +29,17 @@
   }
 
   const CODE_RE = /^[A-HJ-NP-Z2-9]{6}$/;
+  const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  const QR_PARAM = 'qr';
+  const CLAIM_PREFIX = 'votacion-codigo-';
   const state = {
-    view: 'enter',       // enter | ballot | review | success
+    view: 'enter',       // enter | loading | ballot | review | success
     code: '',
     ballot: null,
     choices: {},         // id del cargo -> id del candidato | 'blank'
     sending: false,
+    qrMode: false,
+    qrElectionId: '',
   };
 
   let toastTimer = null;
@@ -87,6 +92,73 @@
   }
 
   // ------------------------------------------------------------------
+  // Código automático por navegador (QR)
+  // ------------------------------------------------------------------
+  function claimKey(electionId) {
+    return CLAIM_PREFIX + electionId;
+  }
+
+  function readClaim(electionId) {
+    try {
+      const raw = window.localStorage.getItem(claimKey(electionId));
+      if (!raw) return null;
+      const data = JSON.parse(raw);
+      if (!data || typeof data.code !== 'string' || !data.claimedAt) return null;
+      return data;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function saveClaim(electionId, code) {
+    try {
+      window.localStorage.setItem(
+        claimKey(electionId),
+        JSON.stringify({ code: code, claimedAt: new Date().toISOString() })
+      );
+    } catch (_) { /* almacenamiento no disponible */ }
+  }
+
+  function clearClaim(electionId) {
+    try {
+      window.localStorage.removeItem(claimKey(electionId));
+    } catch (_) { /* almacenamiento no disponible */ }
+  }
+
+  function renderLoading(message) {
+    state.view = 'loading';
+    state.sending = true;
+    setVotingClass(false);
+    document.title = 'Preparando tu voto · Votación';
+    app.innerHTML =
+      '<div class="loading">' +
+        '<span class="spinner" aria-hidden="true"></span> ' + esc(message) +
+      '</div>';
+    scrollTop();
+  }
+
+  function renderQrError(message) {
+    state.view = 'enter';
+    state.sending = false;
+    setVotingClass(false);
+    document.title = 'No se pudo preparar el voto · Votación';
+
+    let text = message;
+    if (/claim_code|schema cache|does not exist/i.test(text)) {
+      text = 'El QR todavía no está activado. Avisa al administrador.';
+    }
+
+    app.innerHTML =
+      '<section class="card hero">' +
+        '<div class="hero-icon" aria-hidden="true">⚠️</div>' +
+        '<h1>No se pudo preparar tu voto</h1>' +
+        '<p>' + esc(text) + '</p>' +
+        '<a class="btn primary block mt-16" href="index.html">Volver al inicio</a>' +
+      '</section>';
+    scrollTop();
+  }
+
+  // ------------------------------------------------------------------
   // Pantallas de configuración / error
   // ------------------------------------------------------------------
   function renderSetupError(kind) {
@@ -112,6 +184,8 @@
     state.choices = {};
     state.code = '';
     state.sending = false;
+    state.qrMode = false;
+    state.qrElectionId = '';
     setVotingClass(false);
     document.title = 'Votación · Emitir mi voto';
 
@@ -177,11 +251,13 @@
     if (input) input.focus();
   }
 
-  async function loadBallot(code, form) {
+  async function loadBallot(code, form, options) {
+    const opts = options || {};
     state.code = code;
     state.sending = true;
+    if (opts.qr) state.qrMode = true;
 
-    const button = form.querySelector('button[type="submit"]');
+    const button = form ? form.querySelector('button[type="submit"]') : null;
     if (button) {
       button.disabled = true;
       button.textContent = 'Buscando…';
@@ -200,13 +276,63 @@
       state.choices = {};
       state.sending = false;
       renderBallot();
+      return true;
     } catch (error) {
       state.sending = false;
+      const message = errorMessage(error);
+
       if (button) {
         button.disabled = false;
         button.textContent = 'Entrar a la papeleta';
+        setFormError(message);
+        return false;
       }
-      setFormError(errorMessage(error));
+
+      if (/ya fue usado/i.test(message)) {
+        renderAlreadyUsed();
+        return false;
+      }
+
+      if (state.qrMode && /Código inválido/i.test(message) && !opts.retried) {
+        clearClaim(state.qrElectionId);
+        return claimAndLoad(state.qrElectionId, true);
+      }
+
+      renderQrError(message);
+      return false;
+    }
+  }
+
+  async function startQr(electionId) {
+    state.qrMode = true;
+    state.qrElectionId = electionId;
+    renderLoading('Preparando tu código…');
+
+    const saved = readClaim(electionId);
+    if (saved) {
+      await loadBallot(saved.code, null, { qr: true });
+      return;
+    }
+
+    await claimAndLoad(electionId, false);
+  }
+
+  async function claimAndLoad(electionId, retried) {
+    renderLoading('Buscando un código disponible…');
+
+    try {
+      const response = await sb.rpc('claim_code', { p_election: electionId });
+      if (response.error) throw response.error;
+
+      const code = String(response.data || '').trim().toUpperCase();
+      if (!CODE_RE.test(code)) {
+        throw new Error('No se pudo obtener un código válido.');
+      }
+
+      saveClaim(electionId, code);
+      await loadBallot(code, null, { qr: true, retried: Boolean(retried) });
+    } catch (error) {
+      renderQrError(errorMessage(error));
     }
   }
 
@@ -224,7 +350,10 @@
       '<div class="page-head">' +
         '<div>' +
           '<h1>' + esc(state.ballot.title) + '</h1>' +
-          '<p class="sub">Elige una opción en cada cargo. Puedes revisar antes de enviar.</p>' +
+          '<p class="sub">' +
+            (state.qrMode ? 'Código <b>' + esc(state.code) + '</b> asignado. ' : '') +
+            'Elige una opción en cada cargo. Puedes revisar antes de enviar.' +
+          '</p>' +
         '</div>' +
         '<button class="btn small ghost" id="exit-ballot" type="button">Salir</button>' +
       '</div>' +
@@ -445,7 +574,9 @@
       '<div class="page-head">' +
         '<div>' +
           '<h1>Revisa tu voto</h1>' +
-          '<p class="sub">' + esc(state.ballot.title) + '</p>' +
+          '<p class="sub">' + esc(state.ballot.title) +
+            (state.qrMode ? ' · Código ' + esc(state.code) : '') +
+          '</p>' +
         '</div>' +
       '</div>' +
       '<div class="alert warn" role="alert">' +
@@ -565,7 +696,23 @@
     return;
   }
 
-  renderEnter('');
+  function start() {
+    const params = new URLSearchParams(window.location.search);
+    const qr = params.get(QR_PARAM);
+
+    if (qr) {
+      if (!UUID_RE.test(qr)) {
+        renderQrError('El enlace del QR no es válido.');
+        return;
+      }
+      startQr(qr);
+      return;
+    }
+
+    renderEnter('');
+  }
+
+  start();
 
   window.addEventListener('beforeunload', function (event) {
     if (state.view === 'ballot' || state.view === 'review') {

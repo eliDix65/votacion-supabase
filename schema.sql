@@ -41,8 +41,12 @@ create table if not exists public.codes (
   code        text primary key check (code ~ '^[A-HJ-NP-Z2-9]{6}$'),
   election_id uuid not null references public.elections(id) on delete cascade,
   created_at  timestamptz not null default now(),
+  claimed_at  timestamptz,
   used_at     timestamptz
 );
+
+-- Para instalaciones anteriores: agrega la columna sin borrar datos.
+alter table public.codes add column if not exists claimed_at timestamptz;
 
 -- El voto es anónimo: esta tabla NO guarda el código del votante.
 create table if not exists public.votes (
@@ -61,6 +65,7 @@ create index if not exists positions_election_idx on public.positions(election_i
 create index if not exists candidates_position_idx on public.candidates(position_id);
 create index if not exists codes_election_idx on public.codes(election_id);
 create index if not exists codes_unused_idx on public.codes(election_id) where used_at is null;
+create index if not exists codes_claim_idx on public.codes(election_id, claimed_at) where used_at is null;
 create index if not exists votes_election_idx on public.votes(election_id);
 create index if not exists votes_position_idx on public.votes(position_id);
 
@@ -294,6 +299,52 @@ begin
 end;
 $$;
 
+-- Entrega UN código disponible para votar desde un QR.
+-- Un código reclamado se libera solo si pasan 30 minutos sin usarse.
+-- El bloqueo FOR UPDATE SKIP LOCKED evita que dos personas reciban
+-- el mismo código al escanear al mismo tiempo.
+create or replace function public.claim_code(p_election uuid)
+returns text
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_code     text;
+  v_election public.elections%rowtype;
+begin
+  select * into v_election
+  from public.elections
+  where id = p_election;
+
+  if not found then
+    raise exception 'Elección no encontrada';
+  end if;
+  if v_election.status <> 'open' then
+    raise exception 'La votación no está abierta';
+  end if;
+
+  select c.code into v_code
+  from public.codes c
+  where c.election_id = p_election
+    and c.used_at is null
+    and (c.claimed_at is null or c.claimed_at < now() - interval '30 minutes')
+  order by c.created_at, c.code
+  limit 1
+  for update skip locked;
+
+  if not found then
+    raise exception 'No hay códigos disponibles. Avisa al administrador.';
+  end if;
+
+  update public.codes
+  set claimed_at = now()
+  where code = v_code;
+
+  return v_code;
+end;
+$$;
+
 -- ------------------------------------------------------------------
 -- 4. FUNCIONES SOLO PARA EL ADMINISTRADOR
 -- ------------------------------------------------------------------
@@ -376,6 +427,8 @@ revoke all on function public.get_ballot(text) from public;
 revoke all on function public.get_ballot(text) from anon;
 revoke all on function public.cast_vote(text, jsonb) from public;
 revoke all on function public.cast_vote(text, jsonb) from anon;
+revoke all on function public.claim_code(uuid) from public;
+revoke all on function public.claim_code(uuid) from anon;
 revoke all on function public.results(uuid) from public;
 revoke all on function public.results(uuid) from anon;
 revoke all on function public.admin_generate_codes(uuid, int) from public;
@@ -383,6 +436,7 @@ revoke all on function public.admin_generate_codes(uuid, int) from anon;
 
 grant execute on function public.get_ballot(text) to anon, authenticated;
 grant execute on function public.cast_vote(text, jsonb) to anon, authenticated;
+grant execute on function public.claim_code(uuid) to anon, authenticated;
 grant execute on function public.results(uuid) to authenticated;
 grant execute on function public.admin_generate_codes(uuid, int) to authenticated;
 
