@@ -265,12 +265,16 @@ button, input, select, textarea { font: inherit; color: inherit; }
 }
 
 .brand-title {
-  display: block;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
   color: #fff;
   font-size: clamp(1.25rem, 4.2vw, 1.625rem);
   font-weight: 800;
   line-height: 1.08;
   letter-spacing: -.02em;
+  overflow-wrap: anywhere;
 }
 
 .brand small {

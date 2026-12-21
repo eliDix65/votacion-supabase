@@ -54,9 +54,52 @@
     updateMeta(saved);
   }
 
+  // Muestra el nombre de la elección en la cabecera cuando está disponible.
+  function initBrand() {
+    const el = document.querySelector('.brand-title');
+    const app = document.getElementById('app');
+    if (!el || !app) return;
+
+    const link = el.closest('.brand');
+    let last = '';
+
+    function setTitle(text) {
+      const value = text || 'Votación';
+      if (el.textContent !== value) el.textContent = value;
+      if (link) {
+        if (text) link.setAttribute('title', text);
+        else link.removeAttribute('title');
+      }
+    }
+
+    function sync() {
+      let title = '';
+      const heading = app.querySelector('.page-head h1');
+
+      if (app.querySelector('.loading')) {
+        title = last;
+      } else if (app.querySelector('form[data-form="rename-election"]') || app.querySelector('#ballot-form')) {
+        title = heading ? heading.textContent.trim() : '';
+        if (title) last = title;
+      } else if (app.querySelector('.review-list') || app.querySelector('.success-box')) {
+        title = last;
+      } else {
+        last = '';
+      }
+
+      setTitle(title);
+    }
+
+    sync();
+    if (window.MutationObserver) {
+      new MutationObserver(sync).observe(app, { childList: true, subtree: true, characterData: true });
+    }
+  }
+
   document.addEventListener('DOMContentLoaded', function () {
     updateMeta(currentTheme());
     updateButton();
+    initBrand();
     const btn = document.getElementById('theme-toggle');
     if (btn) {
       btn.addEventListener('click', function () {
