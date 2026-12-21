@@ -32,6 +32,8 @@
   const MAX_FILE = 3 * 1024 * 1024;
   const MIME_EXT = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' };
   const CLAIM_MINUTES = 30;
+  const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  const PHOTO_PATH_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/[A-Za-z0-9_-]+\.(?:jpg|jpeg|png|webp)$/i;
 
   const state = {
     session: null,
@@ -163,7 +165,13 @@
   }
 
   async function removePhotos(paths) {
-    const list = (paths || []).filter(Boolean);
+    const list = [];
+    (Array.isArray(paths) ? paths : []).forEach(function (path) {
+      if (typeof path !== 'string') return;
+      const clean = path.trim();
+      if (!clean || !PHOTO_PATH_RE.test(clean)) return;
+      if (list.indexOf(clean) === -1) list.push(clean);
+    });
     if (!list.length || !sb) return;
     try {
       const result = await sb.storage.from('fotos').remove(list);
@@ -171,6 +179,12 @@
     } catch (error) {
       console.warn(error);
     }
+  }
+
+  function requireId(value, message) {
+    const id = String(value == null ? '' : value).trim();
+    if (!UUID_RE.test(id)) throw new Error(message);
+    return id;
   }
 
   function photoExt(file) {
@@ -1043,21 +1057,25 @@
   }
 
   async function deleteElection() {
-    if (!state.electionId) return;
+    const id = requireId(state.electionId, 'No se pudo borrar: la elección no es válida.');
     const title = state.electionTitle || 'esta elección';
 
     if (!window.confirm(
       '¿Borrar "' + title + '"? Se eliminarán cargos, candidatos, códigos y votos. No se puede deshacer.'
     )) return;
 
-    const id = state.electionId;
     const positions = await q(sb.from('positions').select('id').eq('election_id', id));
     const ids = positions.map(function (position) { return position.id; });
     const candidates = ids.length
       ? await q(sb.from('candidates').select('photo_path').in('position_id', ids))
       : [];
 
-    await q(sb.from('elections').delete().eq('id', id));
+    const deleted = await q(
+      sb.from('elections').delete().eq('id', id).select('id')
+    );
+    if (!Array.isArray(deleted) || !deleted.length) {
+      throw new Error('La elección ya no existe.');
+    }
     await removePhotos(candidates.map(function (candidate) { return candidate.photo_path; }));
 
     state.electionId = null;
@@ -1068,28 +1086,61 @@
   }
 
   async function deletePosition(id, name) {
-    if (!id) return;
+    const positionId = requireId(id, 'No se pudo borrar: el cargo no es válido.');
+    const electionId = requireId(state.electionId, 'No se pudo borrar: la elección no es válida.');
     if (!window.confirm(
       '¿Borrar el cargo "' + (name || '') + '"? Se borrarán sus candidatos y los votos de ese cargo.'
     )) return;
 
     const candidates = await q(
-      sb.from('candidates').select('photo_path').eq('position_id', id)
+      sb.from('candidates').select('photo_path').eq('position_id', positionId)
     );
-    await q(sb.from('positions').delete().eq('id', id));
+    const deleted = await q(
+      sb.from('positions').delete()
+        .eq('id', positionId)
+        .eq('election_id', electionId)
+        .select('id')
+    );
+    if (!Array.isArray(deleted) || !deleted.length) {
+      throw new Error('El cargo ya no existe.');
+    }
     await removePhotos(candidates.map(function (candidate) { return candidate.photo_path; }));
     showToast('Cargo eliminado', 'success');
     await renderManage();
   }
 
-  async function deleteCandidate(id, name, photo) {
-    if (!id) return;
+  async function deleteCandidate(id, name) {
+    const candidateId = requireId(id, 'No se pudo borrar: el candidato no es válido.');
+    const electionId = requireId(state.electionId, 'No se pudo borrar: la elección no es válida.');
     if (!window.confirm(
-      '¿Borrar a "' + (name || 'este candidato') + '"? También se borrarán los votos que haya recibido.'
+      '¿Borrar a ' + (name || 'este candidato') + '? También se borrarán los votos que haya recibido.'
     )) return;
 
-    await q(sb.from('candidates').delete().eq('id', id));
-    await removePhotos([photo]);
+    const candidate = await q(
+      sb.from('candidates').select('id, position_id, photo_path')
+        .eq('id', candidateId).maybeSingle()
+    );
+    if (!candidate) throw new Error('El candidato ya no existe.');
+
+    const position = await q(
+      sb.from('positions').select('id')
+        .eq('id', candidate.position_id)
+        .eq('election_id', electionId)
+        .maybeSingle()
+    );
+    if (!position) throw new Error('El candidato no pertenece a esta elección.');
+
+    const deleted = await q(
+      sb.from('candidates').delete()
+        .eq('id', candidateId)
+        .eq('position_id', candidate.position_id)
+        .select('id')
+    );
+    if (!Array.isArray(deleted) || !deleted.length) {
+      throw new Error('El candidato ya no existe.');
+    }
+
+    await removePhotos([candidate.photo_path]);
     showToast('Candidato eliminado', 'success');
     await renderManage();
   }
@@ -1186,29 +1237,29 @@
     try {
       switch (action) {
         case 'retry':
-          return refresh();
+          return await refresh();
         case 'logout':
-          return logout();
+          return await logout();
         case 'open-election':
           state.electionId = target.dataset.id;
           state.tab = 'papeleta';
-          return renderManage();
+          return await renderManage();
         case 'back-home':
           state.electionId = null;
           state.tab = 'papeleta';
-          return renderHome();
+          return await renderHome();
         case 'tab':
           state.tab = target.dataset.tab || 'papeleta';
-          return renderManage();
+          return await renderManage();
         case 'set-status':
-          return setStatus(target.dataset.status);
+          return await setStatus(target.dataset.status);
         case 'copy-code': {
           const ok = await copyText(target.dataset.code || '');
           showToast(ok ? 'Código copiado' : 'No se pudo copiar', ok ? 'success' : 'error');
           return;
         }
         case 'copy-all-codes':
-          return copyAllCodes();
+          return await copyAllCodes();
         case 'download-codes':
           return downloadCodes();
         case 'copy-qr-url': {
@@ -1219,11 +1270,11 @@
         case 'print-qr':
           return printQr();
         case 'delete-election':
-          return deleteElection();
+          return await deleteElection();
         case 'delete-position':
-          return deletePosition(target.dataset.id, target.dataset.name);
+          return await deletePosition(target.dataset.id, target.dataset.name);
         case 'delete-candidate':
-          return deleteCandidate(target.dataset.id, target.dataset.name, target.dataset.photo);
+          return await deleteCandidate(target.dataset.id, target.dataset.name);
         default:
           return;
       }
