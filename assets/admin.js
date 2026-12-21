@@ -173,6 +173,13 @@
     }
   }
 
+  function photoExt(file) {
+    const ext = MIME_EXT[file.type];
+    if (!ext) throw new Error('La foto debe ser JPG, PNG o WebP.');
+    if (file.size > MAX_FILE) throw new Error('La foto no puede superar 3 MB.');
+    return ext;
+  }
+
   async function countCodes(electionId, mode) {
     let query = sb.from('codes')
       .select('code', { count: 'exact', head: true })
@@ -538,6 +545,8 @@
       ? '<img class="thumb" src="' + esc(photoUrl(candidate.photo_path)) + '" alt="" loading="lazy">'
       : '<span class="thumb" aria-hidden="true">👤</span>';
 
+    const photoText = candidate.photo_path ? 'Cambiar foto' : 'Subir foto';
+
     return '<div class="candidate-row">' +
       thumb +
       '<form data-form="rename-candidate" class="row tight grow">' +
@@ -546,6 +555,13 @@
           'aria-label="Nombre del candidato" required>' +
         '<button class="btn small" type="submit">Guardar</button>' +
       '</form>' +
+      '<label class="btn small file-btn">' +
+        '<input type="file" accept="image/jpeg,image/png,image/webp" ' +
+          'data-photo-candidate="' + esc(candidate.id) + '" ' +
+          'data-photo-current="' + esc(candidate.photo_path || '') + '" ' +
+          'aria-label="' + esc(photoText + ' de ' + candidate.name) + '">' +
+        '<span aria-hidden="true">' + photoText + '</span>' +
+      '</label>' +
       '<button class="btn small danger" type="button" data-action="delete-candidate" ' +
         'data-id="' + esc(candidate.id) + '" data-name="' + esc(candidate.name) + '" ' +
         'data-photo="' + esc(candidate.photo_path || '') + '" aria-label="Borrar candidato">✕</button>' +
@@ -872,9 +888,7 @@
     let photoPath = null;
 
     if (file && typeof file === 'object' && file.size > 0) {
-      const ext = MIME_EXT[file.type];
-      if (!ext) throw new Error('La foto debe ser JPG, PNG o WebP.');
-      if (file.size > MAX_FILE) throw new Error('La foto no puede superar 3 MB.');
+      const ext = photoExt(file);
 
       photoPath = state.electionId + '/' + uid() + '.' + ext;
       const upload = await sb.storage.from('fotos').upload(photoPath, file, {
@@ -907,6 +921,63 @@
     await q(sb.from('candidates').update({ name: name }).eq('id', id));
     showToast('Nombre actualizado', 'success');
     await renderManage();
+  }
+
+  async function changeCandidatePhoto(input) {
+    const file = input.files && input.files[0];
+    const id = String(input.dataset.photoCandidate || '');
+    const previousPath = String(input.dataset.photoCurrent || '');
+    if (!file) return;
+    input.value = '';
+    if (!id) {
+      showToast('Candidato no válido.', 'error');
+      return;
+    }
+
+    const label = input.closest('.file-btn');
+    input.disabled = true;
+    if (label) label.classList.add('busy');
+
+    try {
+      const electionId = state.electionId;
+      if (!electionId) throw new Error('Elección no válida.');
+
+      const ext = photoExt(file);
+      const newPath = electionId + '/' + uid() + '.' + ext;
+
+      showToast('Subiendo foto…');
+      const upload = await sb.storage.from('fotos').upload(newPath, file, {
+        cacheControl: '3600',
+        upsert: false,
+        contentType: file.type,
+      });
+      if (upload.error) throw upload.error;
+
+      let updated;
+      try {
+        updated = await q(
+          sb.from('candidates').update({ photo_path: newPath }).eq('id', id).select('id')
+        );
+        if (!Array.isArray(updated) || !updated.length) {
+          throw new Error('El candidato ya no existe.');
+        }
+      } catch (error) {
+        await removePhotos([newPath]);
+        throw error;
+      }
+
+      if (previousPath && previousPath !== newPath) {
+        await removePhotos([previousPath]);
+      }
+
+      showToast('Foto actualizada', 'success');
+      await renderManage();
+    } catch (error) {
+      showToast(errorMessage(error), 'error');
+    } finally {
+      input.disabled = false;
+      if (label) label.classList.remove('busy');
+    }
   }
 
   async function generateCodes(data) {
@@ -1161,6 +1232,14 @@
     }
   }
 
+  async function onChange(event) {
+    const target = event.target;
+    if (!target || typeof target.closest !== 'function') return;
+    const input = target.closest('input[type="file"][data-photo-candidate]');
+    if (!input || !app.contains(input)) return;
+    await changeCandidatePhoto(input);
+  }
+
   async function init() {
     if (setupError) {
       renderSetupError(setupError);
@@ -1169,6 +1248,7 @@
 
     app.addEventListener('submit', onSubmit);
     app.addEventListener('click', onClick);
+    app.addEventListener('change', onChange);
 
     try {
       const sessionResult = await sb.auth.getSession();
