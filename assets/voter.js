@@ -419,6 +419,7 @@
   function candidateHtml(position, candidate) {
     const photo = photoUrl(candidate.photo);
     const checked = state.choices[position.id] === candidate.id;
+    const description = candidate.grade || candidate.description || '';
 
     return (
       '<label class="candidate' + (checked ? ' selected' : '') + '">' +
@@ -430,9 +431,17 @@
           (photo
             ? '<img src="' + esc(photo) + '" alt="Foto de ' + esc(candidate.name) + '" loading="lazy" decoding="async">'
             : '') +
-          '<span class="photo-fallback" aria-hidden="true">👤</span>' +
+          '<span class="photo-fallback" aria-hidden="true">' +
+            '<svg viewBox="0 0 100 100" focusable="false">' +
+              '<circle cx="50" cy="34" r="16"></circle>' +
+              '<path d="M17 91c2-20 15-31 33-31s31 11 33 31"></path>' +
+            '</svg>' +
+          '</span>' +
         '</span>' +
-        '<span class="name">' + esc(candidate.name) + '</span>' +
+        '<span class="candidate-copy">' +
+          '<span class="name">' + esc(candidate.name) + '</span>' +
+          (description ? '<span class="description">' + esc(description) + '</span>' : '') +
+        '</span>' +
       '</label>'
     );
   }
@@ -447,7 +456,7 @@
           (checked ? ' checked' : '') + '>' +
         '<span class="tick" aria-hidden="true">✓</span>' +
         '<span class="photo-wrap no-photo">' +
-          '<span class="photo-fallback" aria-hidden="true">∅</span>' +
+          '<span class="photo-fallback" aria-hidden="true">EN BLANCO</span>' +
         '</span>' +
         '<span class="name">Voto en blanco</span>' +
       '</label>'
