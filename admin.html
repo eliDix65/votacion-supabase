@@ -3,11 +3,14 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" id="theme-color" content="#f3f5fb">
+  <meta name="theme-color" id="theme-color" content="#0F2342">
   <meta name="robots" content="noindex, nofollow">
-  <meta name="description" content="Panel de administración de la votación virtual.">
-  <title>Administración · Votación</title>
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%233451d1'/%3E%3Cpath d='M18 34l10 10 18-22' fill='none' stroke='white' stroke-width='6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <meta name="description" content="Panel de administración de la Encuesta Electoral.">
+  <title>Administración · Encuesta Electoral</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230F2342'/%3E%3Cpath d='M18 34l10 10 18-22' fill='none' stroke='%23F59E0B' stroke-width='6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="assets/style.css">
   <script>
     (function () {
@@ -16,7 +19,7 @@
         if (t === 'dark' || t === 'light') {
           document.documentElement.dataset.theme = t;
           var m = document.getElementById('theme-color');
-          if (m) m.setAttribute('content', t === 'dark' ? '#0f1218' : '#f3f5fb');
+          if (m) m.setAttribute('content', t === 'dark' ? '#0B1A33' : '#0F2342');
         }
       } catch (e) { /* localStorage no disponible */ }
     })();
@@ -24,11 +27,21 @@
 </head>
 <body>
   <header class="topbar">
-    <a class="brand" href="admin.html" aria-label="Panel de administración">
-      <span class="brand-icon" aria-hidden="true">⚙️</span>
-      <span>Administración<small>Votación virtual</small></span>
-    </a>
-    <button class="icon-btn" id="theme-toggle" type="button" aria-label="Cambiar tema">🌙</button>
+    <div class="topbar-inner">
+      <a class="brand" href="admin.html" aria-label="Panel de administración">
+        <span class="brand-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 3l7 3v5c0 4.5-3 8-7 10-4-2-7-5.5-7-10V6l7-3Z"/>
+            <path d="M9 12l2 2 4-4"/>
+          </svg>
+        </span>
+        <span class="brand-text">
+          <span class="brand-title">Encuesta Electoral</span>
+          <small>Panel de administración</small>
+        </span>
+      </a>
+      <button class="icon-btn" id="theme-toggle" type="button" aria-label="Cambiar tema">🌙</button>
+    </div>
   </header>
 
   <main id="app" class="app" aria-live="polite">

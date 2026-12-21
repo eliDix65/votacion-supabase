@@ -25,7 +25,7 @@
 
   function updateMeta(theme) {
     const meta = document.getElementById('theme-color');
-    if (meta) meta.setAttribute('content', theme === 'dark' ? '#0f1218' : '#f3f5fb');
+    if (meta) meta.setAttribute('content', theme === 'dark' ? '#0B1A33' : '#0F2342');
   }
 
   function updateButton() {
