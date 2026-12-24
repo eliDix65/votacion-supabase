@@ -424,13 +424,15 @@
       state.codes = freeCodes;
       document.title = election.title + ' · Administración';
 
+      const allowBlank = Boolean(election.allow_blank);
+
       let content = '';
       if (state.tab === 'codigos') {
         content = codesTab(totalCodes, usedCodes, claimedCodes, freeCodes, qrReady);
       } else if (state.tab === 'resultados') {
-        content = resultsTab(positions, candidates, voteResults, totalCodes, usedCodes);
+        content = resultsTab(positions, candidates, voteResults, totalCodes, usedCodes, allowBlank);
       } else {
-        content = papeletaTab(positions, candidates);
+        content = papeletaTab(positions, candidates, allowBlank);
       }
 
       app.innerHTML =
@@ -502,7 +504,7 @@
       'aria-selected="' + active + '" data-action="tab" data-tab="' + key + '">' + label + '</button>';
   }
 
-  function papeletaTab(positions, candidates) {
+  function papeletaTab(positions, candidates, allowBlank) {
     const blocks = positions.length
       ? positions.map(function (position) {
           const list = candidates.filter(function (candidate) {
@@ -512,7 +514,8 @@
         }).join('')
       : '<div class="card empty">Agrega el primer cargo de la papeleta.</div>';
 
-    return '<h2 class="section-title">Cargos y candidatos</h2>' +
+    return blankOptionsCard(allowBlank) +
+      '<h2 class="section-title">Cargos y candidatos</h2>' +
       blocks +
       '<section class="card">' +
         '<h2>Agregar cargo</h2>' +
@@ -521,6 +524,26 @@
           '<button class="btn primary" type="submit">+ Cargo</button>' +
         '</form>' +
       '</section>';
+  }
+
+  function blankOptionsCard(allowBlank) {
+    const on = Boolean(allowBlank);
+
+    return '<section class="card">' +
+      '<h2>Opciones de la papeleta</h2>' +
+      '<div class="switch-row">' +
+        '<div class="switch-copy">' +
+          '<label class="switch-title" for="allow-blank">Permitir voto en blanco</label>' +
+          '<p id="allow-blank-help" class="small muted mb-0">Si está desactivado, el votante debe elegir a un candidato en cada cargo.</p>' +
+        '</div>' +
+        '<span class="switch-control">' +
+          '<input id="allow-blank" class="switch-input" type="checkbox" role="switch" ' +
+            'aria-checked="' + (on ? 'true' : 'false') + '" aria-describedby="allow-blank-help" ' +
+            'data-toggle-blank="1"' + (on ? ' checked' : '') + '>' +
+          '<span class="switch-track" aria-hidden="true"></span>' +
+        '</span>' +
+      '</div>' +
+    '</section>';
   }
 
   function positionAdmin(position, candidates) {
@@ -721,8 +744,13 @@
   // ------------------------------------------------------------------
   // Pestaña: resultados
   // ------------------------------------------------------------------
-  function resultsTab(positions, candidates, voteResults, totalCodes, usedCodes) {
+  function resultsTab(positions, candidates, voteResults, totalCodes, usedCodes, allowBlank) {
     const pct = totalCodes ? Math.round((usedCodes / totalCodes) * 100) : 0;
+    const resultRows = Array.isArray(voteResults) ? voteResults : [];
+    const hasBlankVotes = resultRows.some(function (row) {
+      return row && row.candidate_id == null && Number(row.n) > 0;
+    });
+    const showBlank = Boolean(allowBlank) || hasBlankVotes;
 
     const participation =
       '<section class="card">' +
@@ -739,7 +767,7 @@
 
     const blocks = positions.length
       ? positions.map(function (position) {
-          return resultBlock(position, candidates, voteResults);
+          return resultBlock(position, candidates, voteResults, showBlank);
         }).join('')
       : '<div class="card empty">La elección todavía no tiene cargos.</div>';
 
@@ -751,14 +779,16 @@
       blocks;
   }
 
-  function resultBlock(position, candidates, voteResults) {
+  function resultBlock(position, candidates, voteResults, showBlank) {
     const rows = candidates
       .filter(function (candidate) { return candidate.position_id === position.id; })
       .map(function (candidate) {
         return { id: candidate.id, name: candidate.name, n: countFor(voteResults, position.id, candidate.id) };
       });
 
-    rows.push({ id: null, name: 'Voto en blanco', n: countFor(voteResults, position.id, null) });
+    if (showBlank) {
+      rows.push({ id: null, name: 'Voto en blanco', n: countFor(voteResults, position.id, null) });
+    }
 
     const total = rows.reduce(function (sum, row) { return sum + row.n; }, 0);
     const max = Math.max.apply(null, rows.map(function (row) { return row.n; }));
@@ -991,6 +1021,26 @@
     } finally {
       input.disabled = false;
       if (label) label.classList.remove('busy');
+    }
+  }
+
+  async function changeAllowBlank(input) {
+    const enabled = Boolean(input.checked);
+    input.setAttribute('aria-checked', enabled ? 'true' : 'false');
+    input.disabled = true;
+
+    try {
+      const electionId = requireId(state.electionId, 'No se pudo guardar: la elección no es válida.');
+      await q(
+        sb.from('elections').update({ allow_blank: enabled }).eq('id', electionId)
+      );
+      showToast(enabled ? 'Voto en blanco activado' : 'Voto en blanco desactivado', 'success');
+      await renderManage();
+    } catch (error) {
+      input.checked = !enabled;
+      input.setAttribute('aria-checked', !enabled ? 'true' : 'false');
+      input.disabled = false;
+      showToast(errorMessage(error), 'error');
     }
   }
 
@@ -1286,6 +1336,11 @@
   async function onChange(event) {
     const target = event.target;
     if (!target || typeof target.closest !== 'function') return;
+    const toggle = target.closest('input[data-toggle-blank]');
+    if (toggle && app.contains(toggle)) {
+      await changeAllowBlank(toggle);
+      return;
+    }
     const input = target.closest('input[type="file"][data-photo-candidate]');
     if (!input || !app.contains(input)) return;
     await changeCandidatePhoto(input);

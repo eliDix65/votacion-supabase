@@ -14,10 +14,11 @@
 -- 1. TABLAS
 -- ------------------------------------------------------------------
 create table if not exists public.elections (
-  id         uuid primary key default gen_random_uuid(),
-  title      text not null check (char_length(btrim(title)) between 1 and 120),
-  status     text not null default 'draft' check (status in ('draft', 'open', 'closed')),
-  created_at timestamptz not null default now()
+  id          uuid primary key default gen_random_uuid(),
+  title       text not null check (char_length(btrim(title)) between 1 and 120),
+  status      text not null default 'draft' check (status in ('draft', 'open', 'closed')),
+  allow_blank boolean not null default false,
+  created_at  timestamptz not null default now()
 );
 
 create table if not exists public.positions (
@@ -45,7 +46,8 @@ create table if not exists public.codes (
   used_at     timestamptz
 );
 
--- Para instalaciones anteriores: agrega la columna sin borrar datos.
+-- Para instalaciones anteriores: agrega las columnas sin borrar datos.
+alter table public.elections add column if not exists allow_blank boolean not null default false;
 alter table public.codes add column if not exists claimed_at timestamptz;
 
 -- El voto es anónimo: esta tabla NO guarda el código del votante.
@@ -203,6 +205,7 @@ begin
 
   return jsonb_build_object(
     'title', v_election.title,
+    'allow_blank', v_election.allow_blank,
     'positions', v_positions
   );
 end;
@@ -267,6 +270,9 @@ begin
     end if;
 
     if v_choice = 'blank' then
+      if not v_election.allow_blank then
+        raise exception 'El voto en blanco no está habilitado en esta elección';
+      end if;
       insert into public.votes(election_id, position_id, candidate_id)
       values (v_election.id, v_pos.id, null);
     else

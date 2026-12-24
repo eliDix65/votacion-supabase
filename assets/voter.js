@@ -396,6 +396,8 @@
     const titleId = 'pos-title-' + index;
     const done = Boolean(state.choices[position.id]);
     const candidates = Array.isArray(position.candidates) ? position.candidates : [];
+    const allowBlank = Boolean(state.ballot && state.ballot.allow_blank);
+    const blankCard = allowBlank ? blankHtml(position) : '';
 
     return (
       '<section class="card position' + (done ? ' answered' : '') + '" ' +
@@ -409,7 +411,7 @@
             candidates.map(function (candidate) {
               return candidateHtml(position, candidate);
             }).join('') +
-            blankHtml(position) +
+            blankCard +
           '</div>' +
         '</div>' +
       '</section>'
