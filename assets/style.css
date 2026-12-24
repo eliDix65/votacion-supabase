@@ -1788,3 +1788,202 @@ details.panel[open] summary { margin-bottom: 10px; }
   .bar { border: 1px solid #999; }
   .bar > i { background: #444 !important; }
 }
+
+/* Transiciones de scroll */
+html {
+  scroll-behavior: smooth;
+  scroll-padding-top: 88px;
+}
+
+@keyframes scroll-reveal {
+  from {
+    opacity: 0;
+    transform: translateY(16px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes topbar-scrolled {
+  from {
+    background-color: var(--header);
+    box-shadow: 0 6px 18px rgba(15, 35, 66, .22);
+    -webkit-backdrop-filter: blur(0);
+    backdrop-filter: blur(0);
+  }
+  to {
+    background-color: color-mix(in srgb, var(--header) 90%, transparent);
+    box-shadow: 0 10px 28px rgba(15, 35, 66, .30);
+    -webkit-backdrop-filter: blur(10px);
+    backdrop-filter: blur(10px);
+  }
+}
+
+@keyframes reading-progress {
+  from { transform: scaleX(0); }
+  to { transform: scaleX(1); }
+}
+
+@keyframes button-rise {
+  from {
+    opacity: .85;
+    transform: translateY(12px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* Transiciones suaves de tarjetas y botones (transform/opacity) */
+.card,
+.stat,
+.danger-zone {
+  transition: transform 200ms ease-out, opacity 200ms ease-out;
+}
+
+.btn {
+  transition: background-color 150ms ease-out, border-color 150ms ease-out, color 150ms ease-out, transform 200ms ease-out, opacity 200ms ease-out;
+}
+
+.candidate {
+  transition: border-color 180ms ease-out, box-shadow 180ms ease-out, transform 200ms ease-out, background-color 180ms ease-out, opacity 200ms ease-out;
+}
+
+@media (hover: hover) {
+  .card:hover,
+  .stat:hover,
+  .danger-zone:hover {
+    transform: translateY(-2px);
+  }
+
+  .btn:hover {
+    transform: translateY(-1px);
+  }
+}
+
+.card:focus-within,
+.stat:focus-within,
+.danger-zone:focus-within {
+  transform: translateY(-2px);
+}
+
+.btn:focus-visible {
+  transform: translateY(-1px);
+}
+
+/* Botón fijo de revisar: sube suavemente al aparecer */
+@media (prefers-reduced-motion: no-preference) {
+  .vote-bar .btn {
+    animation: button-rise 220ms ease-out backwards;
+  }
+}
+
+@supports (animation-timeline: view()) {
+  .topbar {
+    animation: topbar-scrolled linear both;
+    animation-timeline: scroll(root);
+    animation-range: 0 120px;
+  }
+
+  .card,
+  .position,
+  .admin-pos,
+  .stat,
+  .danger-zone,
+  .candidates .candidate {
+    animation: scroll-reveal linear backwards;
+    animation-timeline: view();
+    animation-range: entry 0% entry 40%;
+  }
+
+  /* Escalonado de tarjetas de candidatos en la cuadrícula */
+  .candidates .candidate:nth-child(n) {
+    animation-delay: 0ms;
+  }
+
+  .candidates .candidate:nth-child(4n + 2) {
+    animation-delay: 35ms;
+    animation-range: entry 4% entry 44%;
+  }
+
+  .candidates .candidate:nth-child(4n + 3) {
+    animation-delay: 70ms;
+    animation-range: entry 8% entry 48%;
+  }
+
+  .candidates .candidate:nth-child(4n + 4) {
+    animation-delay: 105ms;
+    animation-range: entry 12% entry 52%;
+  }
+
+  /* Escalonado de tarjetas del panel en la misma fila */
+  .stat:nth-child(n) {
+    animation-delay: 0ms;
+  }
+
+  .stat:nth-child(4n + 2) {
+    animation-delay: 35ms;
+    animation-range: entry 4% entry 44%;
+  }
+
+  .stat:nth-child(4n + 3) {
+    animation-delay: 70ms;
+    animation-range: entry 8% entry 48%;
+  }
+
+  .stat:nth-child(4n + 4) {
+    animation-delay: 105ms;
+    animation-range: entry 12% entry 52%;
+  }
+
+  #review-confirm {
+    animation: button-rise linear backwards;
+    animation-timeline: view();
+    animation-range: entry 0% entry 40%;
+  }
+
+  /* Barra de progreso de lectura: solo en la papeleta de index.html.
+     Va dentro de .brand-icon, que ya tiene aria-hidden="true" en el HTML. */
+  body.is-voting .brand[href="index.html"] .brand-icon::after {
+    content: "";
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 3px;
+    background: #6B55B8;
+    transform: scaleX(0);
+    transform-origin: 0 50%;
+    pointer-events: none;
+    z-index: 100;
+    animation: reading-progress linear both;
+    animation-timeline: scroll(root);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+
+  .topbar,
+  .card,
+  .position,
+  .admin-pos,
+  .stat,
+  .danger-zone,
+  .candidates .candidate,
+  .btn,
+  #review-confirm,
+  body.is-voting .brand[href="index.html"] .brand-icon::after {
+    animation: none !important;
+    transition: none !important;
+  }
+
+  body.is-voting .brand[href="index.html"] .brand-icon::after {
+    display: none !important;
+  }
+}
